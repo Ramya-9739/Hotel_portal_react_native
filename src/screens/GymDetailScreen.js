@@ -27,7 +27,7 @@ import {
 
 import { HOTEL_START, HOTEL_ORIGIN_QUERY } from '../components/RouteDetailsModal';
 import { apiService } from '../services/apiService';
-import { getDirectionsUrl } from '../data/hotelsData';
+import { getDirectionsUrl, getEntityDistanceLabel } from '../data/hotelsData';
 import { activeHotelService } from '../services/activeHotelService';
 
 export default function GymDetailScreen({
@@ -118,7 +118,7 @@ export default function GymDetailScreen({
   };
 
   const steps = getTurnByTurnSteps();
-  const cleanDistance = (gym.distance || gym.hotelDistance || '2.5 km').replace('📍', '').replace('from Hotel', '').trim();
+  const cleanDistance = (getEntityDistanceLabel(hotel, gym, gym.distance || gym.hotelDistance) || '').replace('📍', '').replace('from Hotel', '').trim();
   const galleryList = Array.isArray(gym.gallery) && gym.gallery.length > 0 ? gym.gallery : [gym.imageLink];
 
   return (
@@ -235,7 +235,7 @@ export default function GymDetailScreen({
           <View style={[styles.metricCard, styles.metricCardHighlight]}>
             <Text style={styles.metricCardIcon}>🚗</Text>
             <Text style={[styles.metricCardValue, styles.metricCardValueHighlight]}>
-              {gym.driveTime || '6 mins'}
+              {gym.driveTime || 'Direct Route'}
             </Text>
             <Text style={styles.metricCardLabel}>Drive Time</Text>
             <Text style={styles.metricCardSub}>Direct route</Text>
@@ -243,7 +243,7 @@ export default function GymDetailScreen({
 
           <View style={styles.metricCard}>
             <Text style={styles.metricCardIcon}>🚶</Text>
-            <Text style={styles.metricCardValue}>{gym.walkTime || '20 mins'}</Text>
+            <Text style={styles.metricCardValue}>{gym.walkTime || 'Walking Route'}</Text>
             <Text style={styles.metricCardLabel}>Walk / Stroll</Text>
             <Text style={styles.metricCardSub}>Pleasant neighborhood</Text>
           </View>

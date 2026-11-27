@@ -272,6 +272,42 @@ const ICON_PATHS = {
     <line key="8" x1="9" x2="15" y1="8" y2="8" />,
     <line key="9" x1="17" x2="23" y1="16" y2="16" />,
   ],
+  'menu': [
+    <line key="1" x1="4" x2="20" y1="12" y2="12" />,
+    <line key="2" x1="4" x2="20" y1="6" y2="6" />,
+    <line key="3" x1="4" x2="20" y1="18" y2="18" />,
+  ],
+  'chevron-up': [
+    <path key="1" d="m18 15-6-6-6 6" />,
+  ],
+  'arrow-left-right': [
+    <path key="1" d="m8 3 4 8 5-5 5 15H2L8 3z" style={{ display: 'none' }} />,
+    <path key="2" d="M8 7 4 11l4 4" />,
+    <path key="3" d="M4 11h16" />,
+    <path key="4" d="m16 17 4-4-4-4" />,
+  ],
+  'circle': [
+    <circle key="1" cx="12" cy="12" r="10" />,
+  ],
+  'tag': [
+    <path key="1" d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z" />,
+    <path key="2" d="M7 7h.01" />,
+  ],
+  'layers': [
+    <polygon key="1" points="12 2 2 7 12 12 22 7 12 2" />,
+    <polyline key="2" points="2 17 12 22 22 17" />,
+    <polyline key="3" points="2 12 12 17 22 12" />,
+  ],
+  'ticket': [
+    <path key="1" d="M2 9a3 3 0 0 1 0 6v2a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-2a3 3 0 0 1 0-6V7a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2Z" />,
+    <path key="2" d="M13 5v2" />,
+    <path key="3" d="M13 17v2" />,
+    <path key="4" d="M13 11v2" />,
+  ],
+  'bell': [
+    <path key="1" d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />,
+    <path key="2" d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />,
+  ],
 };
 
 export default function LucideIcon({

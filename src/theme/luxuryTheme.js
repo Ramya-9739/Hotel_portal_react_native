@@ -54,11 +54,48 @@ export const LUXURY_THEME = {
 
   // Radii
   radius: {
+    xs: 4,
     sm: 6,
     md: 8,
     lg: 12,
     xl: 16,
     full: 9999,
   },
+
+  // Spacing Scale
+  spacing: {
+    xs: 4,
+    sm: 8,
+    md: 12,
+    lg: 16,
+    xl: 20,
+    xxl: 24,
+    hero: 32,
+  },
+
+  // Typography Tokens
+  typography: {
+    fontSize: {
+      micro: 9,
+      badge: 10,
+      caption: 11,
+      bodySm: 12,
+      body: 13,
+      subhead: 14,
+      title: 16,
+      h3: 18,
+      h2: 20,
+      h1: 24,
+    },
+    fontWeight: {
+      normal: '400',
+      medium: '500',
+      semibold: '600',
+      bold: '700',
+      heavy: '800',
+      black: '900',
+    },
+  },
 };
+
 

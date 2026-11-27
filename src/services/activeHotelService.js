@@ -200,9 +200,9 @@ class ActiveHotelService {
             tag: (comp.category || 'FACILITY').toUpperCase(),
             location: comp.location || '',
             address: comp.location || '',
-            distance: comp.hotelDistance || comp.distance || 'Near Hotel',
-            hotelDistance: comp.hotelDistance || comp.distance || 'Near Hotel',
-            rating: comp.customerRatings || comp.rating || 4.8,
+            distance: comp.hotelDistance || comp.distance || '',
+            hotelDistance: comp.hotelDistance || comp.distance || '',
+            rating: comp.customerRatings !== undefined && comp.customerRatings !== null ? comp.customerRatings : (comp.rating !== undefined && comp.rating !== null ? comp.rating : null),
             imageLink: comp.imageLink || '',
             timings: comp.timing || comp.timings || '',
             price: comp.price || '',
@@ -263,7 +263,7 @@ class ActiveHotelService {
               data4: sub.data4 || '',
               data5: sub.data5 || '',
               location: sub.data5 || '',
-              rating: 4.9,
+              rating: sub.rating !== undefined && sub.rating !== null ? sub.rating : null,
               availability: 'Available',
             });
           }
@@ -390,251 +390,57 @@ class ActiveHotelService {
         ? inputNearby.touristPlaces
         : (prevNearby.touristPlaces && prevNearby.touristPlaces.length > 0)
         ? prevNearby.touristPlaces
-        : [
-            {
-              id: `tourist-auto-1`,
-              title: `${cityName} Heritage Landmark & Palace`,
-              subtitle: `Iconic historical architecture & guided excursions near ${hotelTitle}`,
-              rating: 4.9,
-              distance: '1.2 km',
-              hotelDistance: '1.2 km',
-              address: `${cityName} Heritage District`,
-              location: `${cityName} Heritage District`,
-              timings: '9:00 AM - 6:00 PM',
-              imageLink: 'https://images.unsplash.com/photo-1596176530529-78163a4f7af2?w=800&q=80',
-              latitude: baseLat + 0.012,
-              longitude: baseLng + 0.008,
-              data1: 'Entry Fee: ₹250 (Indian) / ₹500 (Foreign)',
-              data2: 'Audio Guide: Available',
-              data3: 'Avg Duration: 2 Hours',
-              data4: 'Historic Architecture',
-              data5: 'Recommended: Morning Visit',
-            },
-            {
-              id: `tourist-auto-2`,
-              title: `${cityName} Botanical Promenade & Gardens`,
-              subtitle: `Lush green canopy, scenic walkways and fountains`,
-              rating: 4.8,
-              distance: '1.8 km',
-              hotelDistance: '1.8 km',
-              address: `${cityName} Central Park`,
-              location: `${cityName} Central Park`,
-              timings: '6:00 AM - 7:00 PM',
-              imageLink: 'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=800&q=80',
-              latitude: baseLat - 0.011,
-              longitude: baseLng - 0.009,
-              data1: 'Entry Fee: Free Admission',
-              data2: 'Morning Walk & Photography',
-              data3: 'Avg Duration: 1.5 Hours',
-              data4: 'Eco Garden Walkway',
-              data5: 'Open Daily',
-            }
-          ],
+        : [],
       shopping: (inputNearby.shopping && inputNearby.shopping.length > 0)
         ? inputNearby.shopping
         : (prevNearby.shopping && prevNearby.shopping.length > 0)
         ? prevNearby.shopping
-        : [
-            {
-              id: `shop-auto-1`,
-              title: `${cityName} Luxury Galleria & Boutiques`,
-              subtitle: `Premier designer labels, luxury timepieces & silk ateliers`,
-              rating: 4.9,
-              distance: '0.8 km',
-              hotelDistance: '0.8 km',
-              address: `${cityName} Commercial Boulevard`,
-              location: `${cityName} Commercial Boulevard`,
-              timings: '10:00 AM - 9:30 PM',
-              imageLink: 'https://images.unsplash.com/photo-1567401893414-76b7b1e5a7a5?w=800&q=80',
-              latitude: baseLat + 0.007,
-              longitude: baseLng - 0.006,
-              data1: 'International Designer Boutiques',
-              data2: 'Priority Concierge Valet',
-            }
-          ],
+        : [],
       transportation: (inputNearby.transportation && inputNearby.transportation.length > 0)
         ? inputNearby.transportation
         : (prevNearby.transportation && prevNearby.transportation.length > 0)
         ? prevNearby.transportation
-        : [
-            {
-              id: `trans-auto-1`,
-              title: `${cityName} Central Transit & Metro Hub`,
-              subtitle: `High-speed connectivity to airport & city landmarks`,
-              distance: '0.5 km',
-              hotelDistance: '5 mins walk',
-              address: `${cityName} Metro Interchange`,
-              location: `${cityName} Metro Interchange`,
-              timings: '5:00 AM - 11:30 PM',
-              imageLink: 'https://images.unsplash.com/photo-1554672408-730436b60ede?w=800&q=80',
-              latitude: baseLat + 0.004,
-              longitude: baseLng + 0.005,
-              data1: 'Direct Airport Metro Line',
-              data2: '24/7 Taxi & Chauffeur Stand',
-            }
-          ],
+        : [],
       hospitals: (inputNearby.hospitals && inputNearby.hospitals.length > 0)
         ? inputNearby.hospitals
         : (prevNearby.hospitals && prevNearby.hospitals.length > 0)
         ? prevNearby.hospitals
-        : [
-            {
-              id: `hosp-auto-1`,
-              title: `${cityName} Multi-Specialty Hospital & Trauma Center`,
-              subtitle: `24/7 Level-1 emergency ICU & international patient desk`,
-              rating: 4.9,
-              distance: '1.5 km',
-              hotelDistance: '1.5 km',
-              address: `${cityName} Medical Enclave`,
-              location: `${cityName} Medical Enclave`,
-              timings: '24/7 Emergency Care',
-              hours: '24/7 Emergency Care',
-              isEmergency24x7: true,
-              imageLink: 'https://images.unsplash.com/photo-1586773860418-d37222d8fce3?w=800&q=80',
-              latitude: baseLat - 0.015,
-              longitude: baseLng + 0.012,
-              data1: 'Emergency Hotline: 24/7 Direct',
-              data2: 'Ambulance Response: Dedicated 10-Min',
-              data3: 'ICU & Cardiac Care Level-1',
-              data4: 'Cashless Global Insurance',
-              data5: 'English & Multilingual Staff',
-            }
-          ],
+        : [],
       pharmacies: (inputNearby.pharmacies && inputNearby.pharmacies.length > 0)
         ? inputNearby.pharmacies
         : (prevNearby.pharmacies && prevNearby.pharmacies.length > 0)
         ? prevNearby.pharmacies
-        : [
-            {
-              id: `pharm-auto-1`,
-              title: `${cityName} 24/7 Express Chemist & Medicals`,
-              subtitle: `Prescription drugs, travel wellness & suite delivery`,
-              rating: 4.9,
-              distance: '0.3 km',
-              hotelDistance: '0.3 km',
-              address: `Adjacent to ${hotelTitle}`,
-              location: `Adjacent to ${hotelTitle}`,
-              timings: 'Open 24 Hours',
-              hours: 'Open 24 Hours',
-              isOpen24x7: true,
-              imageLink: 'https://images.unsplash.com/photo-1576602976047-174e57a47881?w=800&q=80',
-              latitude: baseLat + 0.003,
-              longitude: baseLng - 0.002,
-              data1: 'Contact: 24/7 Service Desk',
-              data2: 'Room Delivery: 15 Minutes',
-              data3: 'All Global Cards & UPI',
-              data4: 'Doctor Video Consult',
-              data5: 'Travel Essentials Stocked',
-            }
-          ],
+        : [],
+      atms: (inputNearby.atms && inputNearby.atms.length > 0)
+        ? inputNearby.atms
+        : (prevNearby.atms && prevNearby.atms.length > 0)
+        ? prevNearby.atms
+        : [],
+      cafes: (inputNearby.cafes && inputNearby.cafes.length > 0)
+        ? inputNearby.cafes
+        : (prevNearby.cafes && prevNearby.cafes.length > 0)
+        ? prevNearby.cafes
+        : [],
       gyms: (inputNearby.gyms && inputNearby.gyms.length > 0)
         ? inputNearby.gyms
         : (prevNearby.gyms && prevNearby.gyms.length > 0)
         ? prevNearby.gyms
-        : [
-            {
-              id: `gym-auto-1`,
-              title: `Olympus Fitness Arena & Thermal Spa`,
-              name: `Olympus Fitness Arena & Thermal Spa`,
-              subtitle: `State-of-the-art strength training & hydrotherapy`,
-              desc: `State-of-the-art strength training & hydrotherapy`,
-              rating: 4.9,
-              distance: '0.4 km',
-              hotelDistance: '0.4 km',
-              address: `${cityName} Fitness Hub`,
-              location: `${cityName} Fitness Hub`,
-              timings: '5:30 AM - 10:30 PM',
-              imageLink: 'https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=800&q=80',
-              latitude: baseLat + 0.005,
-              longitude: baseLng + 0.004,
-              data1: '★ 4.9 Rating',
-              data2: '5:30 AM - 10:30 PM',
-              data3: 'Day Pass: ₹500 (Free for Guests)',
-              data4: 'Steam Room & Personal Trainers',
-              data5: 'Technogym Equipment',
-            }
-          ],
+        : [],
       takeaways: (inputNearby.takeaways && inputNearby.takeaways.length > 0)
         ? inputNearby.takeaways
         : (prevNearby.takeaways && prevNearby.takeaways.length > 0)
         ? prevNearby.takeaways
-        : [
-            {
-              id: `takeaway-auto-1`,
-              title: `Artisan Woodfired Pizzeria & Deli`,
-              name: `Artisan Woodfired Pizzeria & Deli`,
-              subtitle: `Handcrafted Neapolitan pizzas & gourmet sides`,
-              desc: `Handcrafted Neapolitan pizzas & gourmet sides`,
-              rating: 4.8,
-              distance: '0.4 km',
-              hotelDistance: '0.4 km',
-              address: `${cityName} Dining Street`,
-              location: `${cityName} Dining Street`,
-              timings: '11:30 AM - Midnight',
-              imageLink: 'https://images.unsplash.com/photo-1513104890138-7c749659a591?w=800&q=80',
-              latitude: baseLat - 0.004,
-              longitude: baseLng + 0.006,
-              data1: '★ 4.8 Rating',
-              data2: '11:30 AM - 12:00 AM',
-              data3: 'Avg Prep: 15 Mins',
-              data4: 'Specialty: Sourdough Pizzas',
-              data5: 'Eco Packaging',
-            }
-          ],
+        : [],
       restaurants: (inputNearby.restaurants && inputNearby.restaurants.length > 0)
         ? inputNearby.restaurants
         : (prevNearby.restaurants && prevNearby.restaurants.length > 0)
         ? prevNearby.restaurants
-        : [
-            {
-              id: `rest-auto-1`,
-              title: `The Grand Royal Multi-Cuisine Pavilion`,
-              name: `The Grand Royal Multi-Cuisine Pavilion`,
-              subtitle: `Fine dining Mughlai, Pan-Asian & Mediterranean`,
-              desc: `Fine dining Mughlai, Pan-Asian & Mediterranean`,
-              rating: 4.9,
-              distance: '0.2 km',
-              hotelDistance: '0.2 km',
-              address: `In-House Restaurant at ${hotelTitle}`,
-              location: `In-House Restaurant at ${hotelTitle}`,
-              timings: '12:00 PM - 11:30 PM',
-              imageLink: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=800&q=80',
-              latitude: baseLat,
-              longitude: baseLng,
-              data1: '★ 4.9 Rating',
-              data2: '12:00 PM - 11:30 PM',
-              data3: 'Avg Cost: ₹1,800 for two',
-              data4: 'Specialty: Fine Dining Buffet',
-              data5: 'Valet Available',
-            }
-          ],
+        : [],
       dining: (inputNearby.dining && inputNearby.dining.length > 0)
         ? inputNearby.dining
         : (prevNearby.dining && prevNearby.dining.length > 0)
         ? prevNearby.dining
-        : [
-            {
-              id: `dining-auto-1`,
-              title: `The Grand Royal Multi-Cuisine Pavilion`,
-              name: `The Grand Royal Multi-Cuisine Pavilion`,
-              subtitle: `Fine dining Mughlai, Pan-Asian & Mediterranean`,
-              desc: `Fine dining Mughlai, Pan-Asian & Mediterranean`,
-              rating: 4.9,
-              distance: '0.2 km',
-              hotelDistance: '0.2 km',
-              address: `In-House Restaurant at ${hotelTitle}`,
-              location: `In-House Restaurant at ${hotelTitle}`,
-              timings: '12:00 PM - 11:30 PM',
-              imageLink: 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=800&q=80',
-              latitude: baseLat,
-              longitude: baseLng,
-              data1: '★ 4.9 Rating',
-              data2: '12:00 PM - 11:30 PM',
-              data3: 'Avg Cost: ₹1,800 for two',
-              data4: 'Specialty: Fine Dining Buffet',
-              data5: 'Valet Available',
-            }
-          ],
+        : [],
       pools: inputNearby.pools || prevNearby.pools || [],
     };
 

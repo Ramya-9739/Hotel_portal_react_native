@@ -35,9 +35,9 @@ export default function ListingCard({
   const title = item.title || item.name || 'Listing';
   const subtitle = item.subtitle || item.cuisine || item.shortDescription || '';
   const image = item.imageLink || 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=800&q=80';
-  const location = item.location || 'Central City';
-  const distance = item.distance || item.hotelDistance || '1.0 km';
-  const rating = item.rating || item.customerRatings || 4.8;
+  const location = item.location || '';
+  const distance = item.distance || item.hotelDistance || '';
+  const rating = item.rating !== undefined && item.rating !== null ? item.rating : (item.customerRatings !== undefined && item.customerRatings !== null ? item.customerRatings : null);
   const isHotel = category === 'hotels' || item.category === 'Hotels' || item.componentType === 1;
 
   return (
@@ -92,10 +92,12 @@ export default function ListingCard({
           <Text style={styles.cardTitle} numberOfLines={1}>
             {title}
           </Text>
-          <View style={styles.ratingPill}>
-            <Text style={styles.ratingStar}>★</Text>
-            <Text style={styles.ratingScore}>{Number(rating).toFixed(1)}</Text>
-          </View>
+          {rating != null && (
+            <View style={styles.ratingPill}>
+              <Text style={styles.ratingStar}>★</Text>
+              <Text style={styles.ratingScore}>{Number(rating).toFixed(1)}</Text>
+            </View>
+          )}
         </View>
 
         {/* Subtitle / Cuisine */}
@@ -104,12 +106,14 @@ export default function ListingCard({
         </Text>
 
         {/* Location & Distance */}
-        <View style={styles.locationRow}>
-          <Text style={styles.locationIcon}>📍</Text>
-          <Text style={styles.locationText} numberOfLines={1}>
-            {location} • <Text style={styles.distanceHighlight}>{distance}</Text>
-          </Text>
-        </View>
+        {(location || distance) ? (
+          <View style={styles.locationRow}>
+            <Text style={styles.locationIcon}>📍</Text>
+            <Text style={styles.locationText} numberOfLines={1}>
+              {location}{location && distance ? ' • ' : ''}{distance ? <Text style={styles.distanceHighlight}>{distance}</Text> : null}
+            </Text>
+          </View>
+        ) : null}
 
         {/* 3. Category-Specific Highlights */}
         {isHotel ? (

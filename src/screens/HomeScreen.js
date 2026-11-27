@@ -35,7 +35,7 @@ import IndiaTouristDirectoryModal from '../components/IndiaTouristDirectoryModal
 import { syncService } from '../services/syncService';
 import { apiService } from '../services/apiService';
 import { activeHotelService } from '../services/activeHotelService';
-import { safeVal, getDirectionsUrl } from '../data/hotelsData';
+import { safeVal, getDirectionsUrl, getEntityDistanceLabel } from '../data/hotelsData';
 import { LANGUAGES, TRANSLATIONS } from '../data/translations';
 
 // Subtle, elegant champagne-gold Explore Table Button with smooth hover transition
@@ -131,6 +131,17 @@ export default function HomeScreen({
     }, 30000);
     return () => clearInterval(timer);
   }, []);
+
+  // Weather status: strictly uses genuine live weather if present; otherwise shows neutral unavailable state
+  const weatherStatusText = useMemo(() => {
+    if (activeHotel?.weather && (activeHotel.weather.temp != null || activeHotel.weather.condition)) {
+      const parts = [];
+      if (activeHotel.weather.temp != null) parts.push(`${activeHotel.weather.temp}°C`);
+      if (activeHotel.weather.condition) parts.push(activeHotel.weather.condition);
+      return parts.join(' ');
+    }
+    return t.weatherUnavailable || 'Weather data unavailable';
+  }, [activeHotel?.weather, t.weatherUnavailable]);
 
   // Modals state
   const [scanModalVisible, setScanModalVisible] = useState(false);
@@ -307,12 +318,12 @@ export default function HomeScreen({
     componentType: 5,
     tag: comp.tag || defaultTag,
     category: defaultCat,
-    location: comp.location || `${activeHotel?.city || 'Local Area'}`,
-    address: comp.location || `${activeHotel?.city || 'Local Area'}`,
-    distance: comp.hotelDistance || comp.distance || 'Near Hotel',
-    hotelDistance: comp.hotelDistance || comp.distance || 'Near Hotel',
-    rating: comp.customerRatings || comp.rating || 4.85,
-    timing: comp.timing || comp.timings || 'Daily Hours',
+    location: comp.location || `${activeHotel?.city || ''}`,
+    address: comp.location || `${activeHotel?.city || ''}`,
+    distance: getEntityDistanceLabel(activeHotel, comp, comp.hotelDistance || comp.distance),
+    hotelDistance: getEntityDistanceLabel(activeHotel, comp, comp.hotelDistance || comp.distance),
+    rating: comp.customerRatings !== undefined && comp.customerRatings !== null ? comp.customerRatings : (comp.rating !== undefined && comp.rating !== null ? comp.rating : null),
+    timing: comp.timing || comp.timings || '',
     timings: comp.timing || comp.timings || 'Daily Hours',
     price: comp.price || '',
     offer: comp.offer || 'Resident Privilege Available',
@@ -363,11 +374,13 @@ export default function HomeScreen({
           title: g.name,
           subtitle: `${g.category || 'Attraction'} • ${g.city}, ${g.state}`,
           desc: g.description,
-          rating: g.rating || 4.8,
+          rating: g.rating !== undefined && g.rating !== null ? g.rating : null,
           address: g.address || `${g.city}, ${g.state}`,
           location: g.address || `${g.city}, ${g.state}`,
           latitude: g.latitude,
           longitude: g.longitude,
+          distance: getEntityDistanceLabel(activeHotel, g, g.distance),
+          hotelDistance: getEntityDistanceLabel(activeHotel, g, g.distance),
           timings: g.timings || 'Open Daily',
           price: g.entryFee || 'Verified',
           image: g.imageLink,
@@ -412,8 +425,8 @@ export default function HomeScreen({
       category: 'Swimming Pools',
       latitude: p.latitude != null ? p.latitude : p.lat,
       longitude: p.longitude != null ? p.longitude : p.lng,
-      location: p.distance || p.location || (activeHotel ? activeHotel.city || 'Local Area' : 'Local Area'),
-      hotelDistance: p.distance || p.location || 'Near Hotel',
+      location: p.location || p.address || (activeHotel?.city || ''),
+      hotelDistance: getEntityDistanceLabel(activeHotel, p, p.hotelDistance || p.distance),
       timing: p.timing || p.timings || '6:00 AM - 9:00 PM',
       offer: p.offer || 'Resident Access Available',
       additionalInfo: p.additionalInfo || 'Swimming Pool',
@@ -522,11 +535,11 @@ export default function HomeScreen({
       category: 'Hospitals & Emergency',
       latitude: h.latitude ?? h.lat,
       longitude: h.longitude ?? h.lng,
-      location: h.distance || h.place || h.address || `${activeHotel?.city || 'Local Area'}`,
-      hotelDistance: h.distance || h.place || 'Near Hotel',
-      likes: h.likes || 4200,
-      rating: h.rating || 4.9,
-      timing: h.hours || '24/7 Emergency Care',
+      location: h.address || h.place || h.location || (activeHotel?.city || ''),
+      hotelDistance: getEntityDistanceLabel(activeHotel, h, h.hotelDistance || h.distance),
+      likes: h.likes || null,
+      rating: h.rating !== undefined && h.rating !== null ? h.rating : null,
+      timing: h.hours || '',
       offer: h.emergencyAmbulance || '24/7 Priority Emergency Liaison',
       additionalInfo: typeof h.facilities === 'string' ? h.facilities : (Array.isArray(h.facilities) ? h.facilities.join(' • ') : 'Emergency Care & ICU'),
     }));
@@ -540,11 +553,11 @@ export default function HomeScreen({
       category: 'Pharmacies & Dispensary',
       latitude: p.latitude ?? p.lat,
       longitude: p.longitude ?? p.lng,
-      location: p.distance || p.place || p.address || `${activeHotel?.city || 'Local Area'}`,
-      hotelDistance: p.distance || p.place || 'Near Hotel',
-      likes: p.likes || 3100,
-      rating: p.rating || 4.85,
-      timing: p.hours || '24 Hours Open',
+      location: p.address || p.place || p.location || (activeHotel?.city || ''),
+      hotelDistance: getEntityDistanceLabel(activeHotel, p, p.hotelDistance || p.distance),
+      likes: p.likes || null,
+      rating: p.rating !== undefined && p.rating !== null ? p.rating : null,
+      timing: p.hours || '',
       offer: p.deliveryService || 'Doorstep Suite Delivery Available',
       additionalInfo: p.shortDescription || p.subtitle || '24/7 Licensed Medical Dispensary',
     }));
@@ -615,15 +628,15 @@ export default function HomeScreen({
         tag: (c.name || c.label || key).toUpperCase(),
         address: item.address || item.location || activeHotel?.city || '',
         location: item.address || item.location || activeHotel?.city || '',
-        distance: item.distance || item.hotelDistance || 'Near Hotel',
-        hotelDistance: item.distance || item.hotelDistance || 'Near Hotel',
-        rating: item.rating || 4.8,
-        timings: item.timings || item.hours || 'Open Daily',
+        distance: getEntityDistanceLabel(activeHotel, item, item.distance || item.hotelDistance),
+        hotelDistance: getEntityDistanceLabel(activeHotel, item, item.distance || item.hotelDistance),
+        rating: item.rating !== undefined && item.rating !== null ? item.rating : null,
+        timings: item.timings || item.hours || '',
         imageLink: item.imageLink || 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?w=800&q=80',
         latitude: item.latitude != null ? item.latitude : item.lat,
         longitude: item.longitude != null ? item.longitude : item.lng,
         data1: item.data1 || 'Concierge Partner',
-        data2: item.data2 || item.distance || 'Near Hotel',
+        data2: item.data2 || getEntityDistanceLabel(activeHotel, item, item.distance) || '',
       }));
     });
     return map;
@@ -920,7 +933,7 @@ export default function HomeScreen({
               </View>
             ) : (
               <Text style={styles.headerAtmosphereText}>
-                {`📍 ${activeHotel.address || activeHotel.name} • 26°C Sunny • ${currentDateTime}`}
+                {`📍 ${activeHotel.address || activeHotel.name} • ${weatherStatusText} • ${currentDateTime}`}
               </Text>
             )}
           </View>

@@ -411,7 +411,7 @@ export default function BookingModal({
                   <View style={styles.venueDetails}>
                     <Text style={styles.venueName} numberOfLines={1}>{component.title}</Text>
                     <Text style={styles.venueLoc} numberOfLines={1}>
-                      {component.location || 'Near Hotel'} • Rating: {component.customerRatings || component.rating || '4.9'}
+                      {component.location || component.address || ''}{(component.customerRatings || component.rating) ? ` • Rating: ${component.customerRatings || component.rating}` : ''}
                     </Text>
                   </View>
                 </View>

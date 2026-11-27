@@ -25,7 +25,7 @@ import {
   Platform,
   Linking,
 } from 'react-native';
-import { getDirectionsUrl, safeVal } from '../data/hotelsData';
+import { getDirectionsUrl, safeVal, openMapLink, getEntityDistanceLabel } from '../data/hotelsData';
 
 export default function RightTransitAndCarePanel({
   hotel,
@@ -101,8 +101,8 @@ export default function RightTransitAndCarePanel({
           transitItems.map((item, index) => {
             const imgSrc = item.imageLink || item.image || item.imageUrl || 'https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=600&q=80';
             const transitType = (item.type || item.tag || item.category || 'TRANSIT HUB').toUpperCase();
-            const distanceText = item.distance || item.hotelDistance || item.location || 'Nearby';
-            const addressText = item.address || item.location || `${hotelCity} Hub`;
+            const distanceText = getEntityDistanceLabel(hotel, item, item.distance || item.hotelDistance);
+            const addressText = item.address || item.location || (hotelCity ? `${hotelCity} Hub` : '');
 
             return (
               <TouchableOpacity
@@ -137,9 +137,11 @@ export default function RightTransitAndCarePanel({
                     {safeVal(addressText, 'Transit Corridor')}
                   </Text>
 
-                  <Text style={styles.distanceText} numberOfLines={1}>
-                    📍 {distanceText}
-                  </Text>
+                  {distanceText ? (
+                    <Text style={styles.distanceText} numberOfLines={1}>
+                      📍 {distanceText}
+                    </Text>
+                  ) : null}
                 </View>
 
                 {/* Right Action: Get Directions & View Details */}

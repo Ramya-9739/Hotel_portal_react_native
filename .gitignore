@@ -19,6 +19,7 @@ backend_backup/
 backend/uploads/
 
 # Temporary / Scratch scripts & files
+scratch/
 check_google.js
 extract_base64.js
 fetch_*.js

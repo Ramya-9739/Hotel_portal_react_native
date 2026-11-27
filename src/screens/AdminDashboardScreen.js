@@ -32,25 +32,25 @@ import {
 import { apiService } from '../services/apiService';
 import { authService } from '../services/authService';
 import { activeHotelService } from '../services/activeHotelService';
-import { searchHotelByName, fetchHotelDetailsByPlaceId, getApiConfigStatus } from '../services/placeSearchService';
+import { searchHotelByName, fetchHotelDetailsByPlaceId, parseAddressComponents, getApiConfigStatus, haversineKm } from '../services/placeSearchService';
 import HotelAutocompleteSearch from '../components/HotelAutocompleteSearch';
 import LucideIcon from '../components/LucideIcon';
 import { LUXURY_THEME } from '../theme/luxuryTheme';
 
 const ADMIN_TABS = [
-  { id: 'overview', label: 'Dashboard Overview', icon: 'layout-dashboard', section: 'DASHBOARD' },
-  { id: 'hotel_config', label: 'Hotel & Location Config', icon: 'settings', section: 'PROPERTY & DISCOVERY' },
-  { id: 'hotels', label: 'Hotels Directory', icon: 'building-2', section: 'PROPERTY & DISCOVERY' },
-  { id: 'places_manager', label: 'Nearby Places & Categories', icon: 'compass', section: 'PROPERTY & DISCOVERY' },
-  { id: 'global_destinations', label: 'Global Tourist Directory (India)', icon: 'map-pin', section: 'PROPERTY & DISCOVERY' },
-  { id: 'restaurants', label: 'Restaurants & Dining', icon: 'utensils', section: 'GUEST AMENITIES' },
-  { id: 'gyms', label: 'Gyms & Wellness', icon: 'dumbbell', section: 'GUEST AMENITIES' },
-  { id: 'pools', label: 'Swimming Pools', icon: 'waves', section: 'GUEST AMENITIES' },
-  { id: 'facilities', label: 'Hotel Facilities & Services', icon: 'sparkles', section: 'GUEST AMENITIES' },
-  { id: 'takeaway', label: 'Takeaway Partners', icon: 'shopping-bag', section: 'GUEST AMENITIES' },
-  { id: 'delivery', label: 'Home Delivery', icon: 'truck', section: 'GUEST AMENITIES' },
-  { id: 'payments', label: 'Hotel Payment Config', icon: 'credit-card', section: 'OPERATIONS' },
-  { id: 'availability', label: 'Availability Matrix', icon: 'calendar', section: 'OPERATIONS' },
+  { id: 'overview', label: 'Dashboard Overview', icon: 'layout-dashboard', section: 'WORKSPACE' },
+  { id: 'hotel_config', label: 'Hotel & Location Config', icon: 'settings', section: 'PROPERTIES & LOCATION' },
+  { id: 'hotels', label: 'Hotels Directory', icon: 'building-2', section: 'PROPERTIES & LOCATION' },
+  { id: 'places_manager', label: 'Nearby Places & Categories', icon: 'compass', section: 'GUEST DIRECTORIES' },
+  { id: 'global_destinations', label: 'Global Tourist Directory (India)', icon: 'map-pin', section: 'GUEST DIRECTORIES' },
+  { id: 'restaurants', label: 'Restaurants & Dining', icon: 'utensils', section: 'IN-HOUSE SERVICES' },
+  { id: 'gyms', label: 'Gyms & Wellness', icon: 'dumbbell', section: 'IN-HOUSE SERVICES' },
+  { id: 'pools', label: 'Swimming Pools', icon: 'waves', section: 'IN-HOUSE SERVICES' },
+  { id: 'facilities', label: 'Hotel Facilities & Services', icon: 'sparkles', section: 'IN-HOUSE SERVICES' },
+  { id: 'takeaway', label: 'Takeaway Partners', icon: 'shopping-bag', section: 'IN-HOUSE SERVICES' },
+  { id: 'delivery', label: 'Home Delivery', icon: 'truck', section: 'IN-HOUSE SERVICES' },
+  { id: 'payments', label: 'Hotel Payment Config', icon: 'credit-card', section: 'OPERATIONS & BILLING' },
+  { id: 'availability', label: 'Availability Matrix', icon: 'calendar', section: 'OPERATIONS & BILLING' },
 ];
 
 const STANDARD_PAYMENT_OPTIONS = [
@@ -147,6 +147,8 @@ export default function AdminDashboardScreen({
   onLogout,
 }) {
   const { width } = useWindowDimensions();
+  const isLargeDesktop = width >= 1160;
+  const isTwoColLower = width >= 1024;
   const isDesktop = width >= 960;
   const isTablet = width >= 640 && width < 960;
   const isSidebarVisibleOnScreen = width >= 640;
@@ -183,8 +185,8 @@ export default function AdminDashboardScreen({
       longitude: init?.longitude != null ? String(init.longitude) : '',
       imageLink: init?.imageLink || (init?.images && init.images[0]) || '',
       subtitle: init?.subtitle || '',
-      pricePerNight: init?.pricePerNight || '₹18,500 / night',
-      rating: init?.rating ? String(init.rating) : '4.9',
+      pricePerNight: init?.pricePerNight || '',
+      rating: init?.rating ? String(init.rating) : '',
     };
   });
 
@@ -234,12 +236,18 @@ export default function AdminDashboardScreen({
 
   // Places & Custom Categories Manager State
   const [selectedPlaceCategory, setSelectedPlaceCategory] = useState('touristPlaces');
+  const [nearbySearchQuery, setNearbySearchQuery] = useState('');
+  const [isSyncingPlaces, setIsSyncingPlaces] = useState(false);
+  const [placesError, setPlacesError] = useState('');
   const [placeModalVisible, setPlaceModalVisible] = useState(false);
+  const [placeModalError, setPlaceModalError] = useState('');
   const [editingPlaceId, setEditingPlaceId] = useState(null);
   const [customCatModalVisible, setCustomCatModalVisible] = useState(false);
   const [customCatKey, setCustomCatKey] = useState('');
   const [customCatName, setCustomCatName] = useState('');
   const [customCatIcon, setCustomCatIcon] = useState('sparkles');
+  const [customCatError, setCustomCatError] = useState('');
+  const [placesConfirmAction, setPlacesConfirmAction] = useState(null);
 
   const [newPlaceForm, setNewPlaceForm] = useState({
     title: '',
@@ -249,10 +257,10 @@ export default function AdminDashboardScreen({
     longitude: '',
     address: '',
     distance: '',
-    rating: '4.8',
+    rating: '',
     imageLink: '',
     websiteUrl: '',
-    timings: '9:00 AM - 6:00 PM',
+    timings: '',
     data1: '',
     data2: '',
     data3: '',
@@ -487,23 +495,30 @@ export default function AdminDashboardScreen({
     if (!result) return;
     setSelectedSearchResult(result);
 
-    // Case 1: External Discovered Hotel (from Google Places API)
+    // Case 1: External Discovered Hotel (Google Places API or OpenStreetMap Live)
     // Populates the registration form for review WITHOUT automatically saving to MongoDB
-    if (result.isExternalDiscovery || result.source === 'google_places') {
+    if (result.isExternalDiscovery || result.source === 'google_places' || result.source === 'osm_nominatim' || result.source === 'photon_komoot') {
       setIsFetchingDetails(true);
       try {
         let details = null;
-        if (result.placeId && !result.placeId.startsWith('prop-')) {
-          const detRes = await apiService.fetchPlaceDetails(result.placeId);
+        const pid = String(result.placeId || '');
+        if (pid && !pid.startsWith('prop-') && !pid.startsWith('osm-') && !pid.startsWith('photon-')) {
+          const detRes = await apiService.fetchPlaceDetails(pid);
           if (detRes && detRes.success && detRes.data) {
             details = detRes.data;
+          }
+        } else if (pid.startsWith('osm-') || pid.startsWith('photon-')) {
+          const osmDet = await fetchHotelDetailsByPlaceId(pid, result);
+          if (osmDet && osmDet.success && osmDet.hotel) {
+            details = osmDet.hotel;
           }
         }
 
         const h = details || result;
         const hotelName = h.name || h.title || result.name || 'Discovered Hotel';
         const hotelAddress = h.address || result.address || '';
-        const hotelCity = h.city || result.city || (hotelAddress ? hotelAddress.split(',').slice(-3, -2)[0]?.trim() : '') || 'Local Area';
+        const parsedAddr = parseAddressComponents(hotelAddress);
+        const hotelCity = h.city || result.city || parsedAddr.city || '';
         const hotelLat = h.latitude != null ? h.latitude : result.latitude;
         const hotelLng = h.longitude != null ? h.longitude : result.longitude;
         const hotelPhotos = (h.photos && h.photos.length > 0) ? h.photos : (h.images || result.images || []);
@@ -520,16 +535,17 @@ export default function AdminDashboardScreen({
           address: hotelAddress,
           latitude: hotelLat != null ? hotelLat : null,
           longitude: hotelLng != null ? hotelLng : null,
+          contactNumber: h.phone || result.phone || '',
           imageLink: typeof heroPhoto === 'string' ? heroPhoto : (heroPhoto?.url || ''),
           images: hotelPhotos.map((p) => (typeof p === 'string' ? p : p.url)).filter(Boolean),
-          pricePerNight: '₹18,500 / night',
-          rating: h.rating || result.rating || 4.8,
-          status: 'pending', // Requires admin review and save before database registration
+          pricePerNight: h.pricePerNight || result.pricePerNight || '',
+          rating: h.rating != null ? h.rating : (result.rating != null ? result.rating : null),
+          status: 'pending',
           paymentMethods: ['Credit Card', 'Debit Card', 'UPI / QR', 'Cash at Reception'],
           availability: 'Available',
-          source: 'google_places',
+          source: h.source || result.source || 'external_discovery',
           isExternalDiscovery: true,
-          googlePlaceId: result.placeId,
+          googlePlaceId: pid,
         };
 
         setConfirmedHotelData(externalHotelObj);
@@ -542,7 +558,7 @@ export default function AdminDashboardScreen({
           imageLink: externalHotelObj.imageLink,
           subtitle: externalHotelObj.address,
           pricePerNight: externalHotelObj.pricePerNight,
-          rating: String(externalHotelObj.rating),
+          rating: externalHotelObj.rating != null ? String(externalHotelObj.rating) : '',
         });
 
         if (hotelPhotos.length > 0) {
@@ -555,7 +571,12 @@ export default function AdminDashboardScreen({
           );
         }
 
-        showToast(`Discovered "${externalHotelObj.name}" via Google Places. Review details below and click "SAVE & ACTIVATE" to register in MongoDB.`, 'info');
+        const providerLabel = externalHotelObj.source === 'google_places'
+          ? 'Google Places'
+          : externalHotelObj.source === 'photon_komoot'
+            ? 'Komoot Photon'
+            : 'OpenStreetMap Nominatim';
+        showToast(`Loaded "${externalHotelObj.name}" from ${providerLabel}. Review details below and save to register.`, 'info');
       } catch (err) {
         showToast(`Could not load place details: ${err.message}`, 'error');
       } finally {
@@ -587,8 +608,8 @@ export default function AdminDashboardScreen({
       longitude: hotelLng,
       imageLink: heroImage,
       images: hotelImagesList,
-      pricePerNight: result.pricePerNight || h.pricePerNight || '₹18,500 / night',
-      rating: result.rating || h.rating || 4.8,
+      pricePerNight: result.pricePerNight || h.pricePerNight || '',
+      rating: result.rating || h.rating || null,
       status: result.status || h.status || 'approved',
       paymentMethods: h.paymentMethods || ['Credit Card', 'Debit Card', 'UPI / QR', 'Cash at Reception'],
       availability: h.availability || 'Available',
@@ -780,61 +801,66 @@ export default function AdminDashboardScreen({
     if (updated) {
       setCurrentActiveHotel(updated);
       if (onSetActiveHotel) onSetActiveHotel(updated);
-      showToast('All nearby places cleared.', 'info');
+      showToast('Cleared nearby places from the active property view.', 'info');
     }
   };
 
-  const handlePopulatePresetPlaces = () => {
-    setIsLoading(true);
+  const handlePopulatePresetPlaces = async () => {
+    if (!currentActiveHotel || currentActiveHotel.isUnconfigured) {
+      showToast('Please select or configure an active hotel first.', 'error');
+      return;
+    }
+    setIsSyncingPlaces(true);
+    setPlacesError('');
     try {
-      const updated = activeHotelService.populatePresetPlaces(currentActiveHotel);
+      const updated = await activeHotelService.populatePresetPlaces(currentActiveHotel);
       if (updated) {
         setCurrentActiveHotel(updated);
         if (onSetActiveHotel) onSetActiveHotel(updated);
-        showToast(`Populated verified places for ${updated.name || 'hotel'}!`, 'success');
+        showToast(`Synced nearby places for ${updated.name || 'active hotel'}.`, 'success');
       } else {
-        showToast('Unable to populate places. Please configure hotel first.', 'error');
+        setPlacesError('Unable to sync nearby places for the active property.');
+        showToast('Unable to sync places. Please verify hotel configuration.', 'error');
       }
     } catch (e) {
-      showToast('Error populating places: ' + e.message, 'error');
+      setPlacesError(e.message || 'Failed to sync nearby places from server.');
+      showToast('Error syncing places: ' + e.message, 'error');
     } finally {
-      setIsLoading(false);
+      setIsSyncingPlaces(false);
     }
   };
 
   const handleOpenAddPlaceModal = (categoryKey = 'touristPlaces') => {
-    setSelectedPlaceCategory(categoryKey);
+    const resolvedCat = categoryKey && categoryKey !== 'all' ? categoryKey : 'touristPlaces';
+    setSelectedPlaceCategory(categoryKey === 'all' ? 'all' : resolvedCat);
     setEditingPlaceId(null);
-    const baseLat = currentActiveHotel && currentActiveHotel.latitude ? Number(currentActiveHotel.latitude) : 12.9716;
-    const baseLng = currentActiveHotel && currentActiveHotel.longitude ? Number(currentActiveHotel.longitude) : 77.5946;
-    const offset = (Math.random() - 0.5) * 0.03;
-
+    setPlaceModalError('');
     setNewPlaceForm({
       title: '',
       subtitle: '',
-      category: categoryKey,
-      latitude: (baseLat + offset).toFixed(4),
-      longitude: (baseLng + offset).toFixed(4),
-      address: currentActiveHotel && currentActiveHotel.city ? `${currentActiveHotel.city} Area` : 'Local Area',
-      distance: '1.2 km from Hotel',
-      rating: '4.8',
+      category: resolvedCat,
+      latitude: '',
+      longitude: '',
+      address: '',
+      distance: '',
+      rating: '',
       imageLink: '',
       websiteUrl: '',
-      timings: '9:00 AM - 6:00 PM',
-      data1: '★ 4.8 Rating',
-      data2: '1.2 km from Hotel',
-      data3: 'Concierge Partner',
-      data4: 'Open Today',
-      data5: 'Priority Access',
+      timings: '',
+      data1: '',
+      data2: '',
+      data3: '',
+      data4: '',
+      data5: '',
     });
     setPlaceModalVisible(true);
   };
 
   const handleOpenEditPlaceModal = (categoryKey, place) => {
     if (!place) return;
-    const cat = place.category || categoryKey || selectedPlaceCategory || 'touristPlaces';
-    setSelectedPlaceCategory(cat);
+    const cat = place.category || (categoryKey !== 'all' ? categoryKey : 'touristPlaces');
     setEditingPlaceId(place.id || null);
+    setPlaceModalError('');
     setNewPlaceForm({
       title: place.title || place.name || '',
       subtitle: place.subtitle || place.description || '',
@@ -843,45 +869,108 @@ export default function AdminDashboardScreen({
       longitude: place.longitude != null ? String(place.longitude) : (place.lng != null ? String(place.lng) : ''),
       address: place.address || place.location || '',
       distance: place.distance || place.hotelDistance || '',
-      rating: place.rating != null ? String(place.rating) : '4.8',
+      rating: place.rating != null ? String(place.rating) : '',
       imageLink: place.imageLink || place.image || place.img || '',
       websiteUrl: place.websiteUrl || place.link || '',
       timings: place.timings || place.hours || place.timing || '',
-      data1: place.data1 || (place.rating ? `★ ${place.rating} Rating` : 'Top Rated'),
-      data2: place.data2 || place.distance || '1.0 km from Hotel',
-      data3: place.data3 || place.specialty || place.amenity || 'Concierge Partner',
-      data4: place.data4 || place.hours || place.timings || 'Open Today',
-      data5: place.data5 || place.offer || 'Priority Access',
+      data1: place.data1 || '',
+      data2: place.data2 || '',
+      data3: place.data3 || '',
+      data4: place.data4 || '',
+      data5: place.data5 || '',
     });
     setPlaceModalVisible(true);
   };
 
   const handleSaveNewPlace = async () => {
-    if (!newPlaceForm.title.trim()) {
-      showToast('Place Title / Name is required!', 'error');
+    setPlaceModalError('');
+    const cleanTitle = newPlaceForm.title.trim();
+    if (!cleanTitle) {
+      setPlaceModalError('Place Title / Name is required.');
       return;
     }
 
-    const targetCat = newPlaceForm.category || selectedPlaceCategory || 'touristPlaces';
+    const latRaw = String(newPlaceForm.latitude || '').trim();
+    const lngRaw = String(newPlaceForm.longitude || '').trim();
+    let parsedLat = null;
+    let parsedLng = null;
+
+    if (latRaw || lngRaw) {
+      if (!latRaw || !lngRaw) {
+        setPlaceModalError('Enter both Latitude and Longitude coordinates, or leave both blank.');
+        return;
+      }
+      parsedLat = Number(latRaw);
+      parsedLng = Number(lngRaw);
+      if (!Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90) {
+        setPlaceModalError('Latitude must be a valid number between -90 and 90.');
+        return;
+      }
+      if (!Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180) {
+        setPlaceModalError('Longitude must be a valid number between -180 and 180.');
+        return;
+      }
+    }
+
+    const ratingRaw = String(newPlaceForm.rating || '').trim();
+    let parsedRating = null;
+    if (ratingRaw) {
+      parsedRating = Number(ratingRaw);
+      if (!Number.isFinite(parsedRating) || parsedRating < 0 || parsedRating > 5) {
+        setPlaceModalError('Rating must be a valid number between 0 and 5.');
+        return;
+      }
+    }
+
+    const targetCat =
+      newPlaceForm.category && newPlaceForm.category !== 'all'
+        ? newPlaceForm.category
+        : selectedPlaceCategory && selectedPlaceCategory !== 'all'
+          ? selectedPlaceCategory
+          : 'touristPlaces';
+
+    let computedDistance = newPlaceForm.distance.trim();
+    if (
+      !computedDistance &&
+      parsedLat != null &&
+      parsedLng != null &&
+      currentActiveHotel?.latitude != null &&
+      currentActiveHotel?.longitude != null
+    ) {
+      const distKm = haversineKm(
+        Number(currentActiveHotel.latitude),
+        Number(currentActiveHotel.longitude),
+        parsedLat,
+        parsedLng
+      );
+      if (Number.isFinite(distKm)) {
+        computedDistance = `${distKm.toFixed(1)} km`;
+      }
+    }
+
+    const cleanAddress = newPlaceForm.address.trim();
+    const cleanSubtitle = newPlaceForm.subtitle.trim();
+    const cleanImageLink = newPlaceForm.imageLink.trim();
+    const cleanWebsite = newPlaceForm.websiteUrl.trim();
+    const cleanTimings = newPlaceForm.timings.trim();
 
     const placeData = {
-      title: newPlaceForm.title.trim(),
-      subtitle: newPlaceForm.subtitle.trim() || 'Curated Destination',
+      title: cleanTitle,
+      subtitle: cleanSubtitle,
       category: targetCat,
       tag: targetCat.toUpperCase(),
-      latitude: parseFloat(newPlaceForm.latitude) || null,
-      longitude: parseFloat(newPlaceForm.longitude) || null,
-      address: newPlaceForm.address.trim(),
-      location: newPlaceForm.address.trim() || newPlaceForm.distance.trim(),
-      distance: newPlaceForm.distance.trim() || '1.0 km',
-      hotelDistance: newPlaceForm.distance.trim() || '1.0 km',
-      rating: parseFloat(newPlaceForm.rating) || 4.8,
-      likes: 1250,
-      imageLink: newPlaceForm.imageLink.trim() || 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?w=800&q=80',
-      websiteUrl: newPlaceForm.websiteUrl.trim(),
-      link: newPlaceForm.websiteUrl.trim(),
-      timings: newPlaceForm.timings.trim() || 'Open Daily',
-      hours: newPlaceForm.timings.trim() || 'Open Daily',
+      latitude: parsedLat,
+      longitude: parsedLng,
+      address: cleanAddress,
+      location: cleanAddress,
+      distance: computedDistance,
+      hotelDistance: computedDistance,
+      rating: parsedRating,
+      imageLink: cleanImageLink,
+      websiteUrl: cleanWebsite,
+      link: cleanWebsite,
+      timings: cleanTimings,
+      hours: cleanTimings,
       data1: newPlaceForm.data1.trim(),
       data2: newPlaceForm.data2.trim(),
       data3: newPlaceForm.data3.trim(),
@@ -902,17 +991,19 @@ export default function AdminDashboardScreen({
           setCurrentActiveHotel(updated);
           if (onSetActiveHotel) onSetActiveHotel(updated);
         }
-        setSelectedPlaceCategory(targetCat);
+        if (selectedPlaceCategory !== 'all') {
+          setSelectedPlaceCategory(targetCat);
+        }
         setPlaceModalVisible(false);
         setEditingPlaceId(null);
-        showToast(`Updated "${placeData.title}" in ${targetCat}!`, 'success');
+        showToast(`Updated "${placeData.title}" in ${targetCat}.`, 'success');
       } else {
         let savedDoc = null;
         try {
-          const propId = currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || '1000000001';
+          const propId = currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id;
           const res = await apiService.createDisplayComponent({
             ...placeData,
-            hotelPropertyId: propId,
+            ...(propId ? { hotelPropertyId: propId } : {}),
           });
           if (res && res.success && res.data) {
             savedDoc = res.data;
@@ -926,13 +1017,16 @@ export default function AdminDashboardScreen({
           setCurrentActiveHotel(updated);
           if (onSetActiveHotel) onSetActiveHotel(updated);
         }
-        setSelectedPlaceCategory(targetCat);
+        if (selectedPlaceCategory !== 'all') {
+          setSelectedPlaceCategory(targetCat);
+        }
         setPlaceModalVisible(false);
-        showToast(`Saved & Created "${placeData.title}" in ${targetCat}!`, 'success');
+        showToast(`Added "${placeData.title}" to ${targetCat}.`, 'success');
       }
       await apiService.fetchDatabaseStatus().then((s) => { if (s && s.database) setConnectedDbName(s.database); }).catch(() => { });
       loadAllAdminData();
     } catch (err) {
+      setPlaceModalError(err.message || 'Error saving place.');
       showToast('Error saving place: ' + err.message, 'error');
     } finally {
       setIsLoading(false);
@@ -940,6 +1034,7 @@ export default function AdminDashboardScreen({
   };
 
   const handleDeletePlace = async (categoryKey, placeId, placeTitle) => {
+    setIsLoading(true);
     try {
       await apiService.deleteDisplayComponent(placeId);
     } catch (e) {
@@ -951,16 +1046,35 @@ export default function AdminDashboardScreen({
       if (onSetActiveHotel) onSetActiveHotel(updated);
       showToast(`Removed "${placeTitle || 'Place'}" from ${categoryKey}.`, 'info');
     }
+    setIsLoading(false);
     loadAllAdminData();
   };
 
   const handleCreateCustomCategory = () => {
-    if (!customCatKey.trim() || !customCatName.trim()) {
-      showToast('Category Key and Display Name are required!', 'error');
+    setCustomCatError('');
+    const trimmedName = customCatName.trim();
+    const rawKey = customCatKey.trim();
+    if (!rawKey || !trimmedName) {
+      setCustomCatError('Both Category Display Name and Storage Key are required.');
       return;
     }
-    const cleanKey = customCatKey.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
-    const updated = activeHotelService.addCustomCategory(cleanKey, customCatName.trim(), customCatIcon || 'sparkles');
+    const cleanKey = rawKey.toLowerCase().replace(/[^a-z0-9]/g, '_').replace(/^_+|_+$/g, '');
+    if (!cleanKey) {
+      setCustomCatError('Storage key must include alphanumeric characters.');
+      return;
+    }
+    const reservedKeys = new Set([
+      'touristplaces', 'shopping', 'transportation', 'hospitals',
+      'pharmacies', 'gyms', 'pools', 'takeaways', 'dining', 'all',
+    ]);
+    const existingCustomKeys = new Set(
+      (currentActiveHotel?.customCategories || []).map((c) => String(c.key || c.id || '').toLowerCase())
+    );
+    if (reservedKeys.has(cleanKey.toLowerCase()) || existingCustomKeys.has(cleanKey.toLowerCase())) {
+      setCustomCatError(`Category key "${cleanKey}" already exists. Choose a unique key.`);
+      return;
+    }
+    const updated = activeHotelService.addCustomCategory(cleanKey, trimmedName, customCatIcon || 'sparkles');
     if (updated) {
       setCurrentActiveHotel(updated);
       if (onSetActiveHotel) onSetActiveHotel(updated);
@@ -968,7 +1082,8 @@ export default function AdminDashboardScreen({
       setCustomCatModalVisible(false);
       setCustomCatKey('');
       setCustomCatName('');
-      showToast(`Created custom category "${customCatName.trim()}"!`, 'success');
+      setCustomCatIcon('sparkles');
+      showToast(`Created custom category "${trimmedName}".`, 'success');
     }
   };
 
@@ -984,12 +1099,31 @@ export default function AdminDashboardScreen({
     }
   };
 
+  const handleExecuteConfirmedPlacesAction = async () => {
+    if (!placesConfirmAction) return;
+    const action = placesConfirmAction;
+    setPlacesConfirmAction(null);
+    if (action.type === 'place') {
+      await handleDeletePlace(action.payload.categoryKey, action.payload.placeId, action.payload.placeTitle);
+    } else if (action.type === 'custom_category') {
+      handleDeleteCustomCategory(action.payload.catKey, action.payload.catName);
+    } else if (action.type === 'clear_all') {
+      handleClearAllPlaces();
+    }
+  };
+
   // Data Collections — start empty, loaded from API
   const [hotels, setHotels] = useState([]);
   const [hotelsDirectorySearch, setHotelsDirectorySearch] = useState('');
   const [hotelStatusFilter, setHotelStatusFilter] = useState('all'); // 'all' | 'approved' | 'pending' | 'rejected'
   const [componentSearchQuery, setComponentSearchQuery] = useState('');
   const [componentAvailabilityFilter, setComponentAvailabilityFilter] = useState('all'); // 'all' | 'available' | 'unavailable'
+  const [diningSearchQuery, setDiningSearchQuery] = useState('');
+  const [diningAvailFilter, setDiningAvailFilter] = useState('all'); // 'all' | 'available' | 'unavailable'
+  const [diningServiceFilter, setDiningServiceFilter] = useState('all'); // 'all' | 'takeaway' | 'delivery'
+  const [diningLoadError, setDiningLoadError] = useState('');
+  const [diningConfirmAction, setDiningConfirmAction] = useState(null);
+  const [itemModalError, setItemModalError] = useState('');
   const [recentActivity, setRecentActivity] = useState([]);
   const [restaurants, setRestaurants] = useState([]);
   const [gyms, setGyms] = useState([]);
@@ -1026,7 +1160,7 @@ export default function AdminDashboardScreen({
         id: `custom-${idx}`,
         name: cm,
         shortName: cm,
-        icon: '✦',
+        icon: 'credit-card',
         desc: 'Custom hotel-specific payment arrangement configured for this property',
         tag: 'Custom Method',
         isCustom: true,
@@ -1053,7 +1187,7 @@ export default function AdminDashboardScreen({
     location: '',
     distance: '',
     price: '',
-    rating: '4.8',
+    rating: '',
     imageLink: '',
     availability: 'Available',
     cuisine: '',
@@ -1063,6 +1197,41 @@ export default function AdminDashboardScreen({
     timeEstimate: '',
     paymentMethods: ['UPI', 'Credit Card', 'Cash'],
   });
+
+  // Dedicated Professional Add/Edit Hotel Form State
+  const INITIAL_HOTEL_MODAL_FORM = {
+    name: '',
+    subtitle: '',
+    placeId: '',
+    address: '',
+    city: '',
+    state: '',
+    country: '',
+    postalCode: '',
+    latitude: '',
+    longitude: '',
+    contactNumber: '',
+    websiteUrl: '',
+    pricePerNight: '',
+    rating: '',
+    availability: 'Available',
+    imageLink: '',
+    images: [],
+    paymentMethods: [
+      'UPI (GPay / PhonePe / Paytm)',
+      'Credit Card (Visa / Mastercard / Amex)',
+      'Debit Card (RuPay / Maestro)',
+      'Cash at Front Desk',
+    ],
+    source: '',
+  };
+  const [hotelModalForm, setHotelModalForm] = useState(INITIAL_HOTEL_MODAL_FORM);
+  const [hotelModalImageInput, setHotelModalImageInput] = useState('');
+  const [hotelModalError, setHotelModalError] = useState('');
+  const [isFetchingHotelSuggestion, setIsFetchingHotelSuggestion] = useState(false);
+  const [pendingProviderOverwrite, setPendingProviderOverwrite] = useState(null);
+  const editedHotelFieldsRef = useRef(new Set());
+  const hotelModalFileInputRef = useRef(null);
 
   const showToast = (message, type = 'success') => {
     setToastMessage({ message, type });
@@ -1117,8 +1286,8 @@ export default function AdminDashboardScreen({
         longitude: verified.longitude != null ? String(verified.longitude) : '',
         imageLink: verified.imageLink || (verified.images && verified.images[0]) || '',
         subtitle: verified.subtitle || '',
-        pricePerNight: verified.pricePerNight || '₹18,500 / night',
-        rating: verified.rating ? String(verified.rating) : '4.9',
+        pricePerNight: verified.pricePerNight || '',
+        rating: verified.rating ? String(verified.rating) : '',
       });
 
       if (verified.imageObjects && Array.isArray(verified.imageObjects) && verified.imageObjects.length > 0) {
@@ -1151,6 +1320,7 @@ export default function AdminDashboardScreen({
 
   const loadAllAdminData = async (targetHotelId = null) => {
     setIsLoading(true);
+    setDiningLoadError('');
     try {
       // 1. Fetch authenticated owner's hotels from backend
       const hRes = await apiService.fetchHotels();
@@ -1250,6 +1420,7 @@ export default function AdminDashboardScreen({
       await loadAdminGlobalDestinations();
     } catch (err) {
       console.warn('[AdminDashboard] Load error:', err);
+      setDiningLoadError(err.message || 'Unable to refresh dining & property services.');
     } finally {
       setIsLoading(false);
     }
@@ -1266,11 +1437,28 @@ export default function AdminDashboardScreen({
       const updater = (list) =>
         list.map((it) => (it.id === item.id ? { ...it, availability: nextAvail } : it));
 
-      if (categoryType === 'hotels') setHotels(updater);
-      else if (categoryType === 'restaurants') setRestaurants(updater);
-      else if (categoryType === 'gyms') setGyms(updater);
-      else if (categoryType === 'takeaway') setTakeaway(updater);
-      else if (categoryType === 'home_delivery') setHomeDelivery(updater);
+      if (categoryType === 'hotels') {
+        setHotels(updater);
+      } else if (categoryType === 'restaurants') {
+        setRestaurants(updater);
+        activeHotelService.updatePlaceInActiveHotel('restaurants', item.id, { availability: nextAvail });
+        activeHotelService.updatePlaceInActiveHotel('dining', item.id, { availability: nextAvail });
+      } else if (categoryType === 'gyms') {
+        setGyms(updater);
+        activeHotelService.updatePlaceInActiveHotel('gyms', item.id, { availability: nextAvail });
+      } else if (categoryType === 'takeaway') {
+        setTakeaway(updater);
+        activeHotelService.updatePlaceInActiveHotel('takeaways', item.id, { availability: nextAvail });
+      } else if (categoryType === 'delivery' || categoryType === 'home_delivery') {
+        setHomeDelivery(updater);
+        activeHotelService.updatePlaceInActiveHotel('homeDelivery', item.id, { availability: nextAvail });
+      } else if (categoryType === 'pools' || categoryType === 'swimming_pools') {
+        setPools(updater);
+        activeHotelService.updatePlaceInActiveHotel('pools', item.id, { availability: nextAvail });
+      } else if (categoryType === 'facilities') {
+        setFacilities(updater);
+        activeHotelService.updatePlaceInActiveHotel('facilities', item.id, { availability: nextAvail });
+      }
     } catch (err) {
       showToast('Failed to update availability', 'error');
     }
@@ -1279,50 +1467,244 @@ export default function AdminDashboardScreen({
   // ===========================================================================
   // CRUD OPERATIONS: CREATE & EDIT MODAL HANDLERS
   // ===========================================================================
+  const updateHotelModalField = (fieldKey, val) => {
+    editedHotelFieldsRef.current.add(fieldKey);
+    if (hotelModalError) setHotelModalError('');
+    setHotelModalForm((prev) => ({ ...prev, [fieldKey]: val }));
+  };
+
+  const handleSelectHotelModalSuggestion = async (suggestion) => {
+    if (!suggestion) return;
+    setHotelModalError('');
+    setPendingProviderOverwrite(null);
+    setIsFetchingHotelSuggestion(true);
+
+    try {
+      let resolved = suggestion;
+      const pid = String(suggestion.placeId || '');
+      if (suggestion.isExternalDiscovery && pid && !pid.startsWith('prop-') && !pid.startsWith('osm-') && !pid.startsWith('photon-')) {
+        const detRes = await apiService.fetchPlaceDetails(pid);
+        if (detRes && detRes.success && detRes.data) {
+          resolved = { ...suggestion, ...detRes.data };
+        }
+      } else if (pid.startsWith('osm-') || pid.startsWith('photon-')) {
+        const osmDet = await fetchHotelDetailsByPlaceId(pid, suggestion);
+        if (osmDet && osmDet.success && osmDet.hotel) {
+          resolved = { ...suggestion, ...osmDet.hotel };
+        }
+      }
+
+      const addrStr = resolved.address || resolved.hotelAddress || '';
+      const parsedAddr = parseAddressComponents(addrStr);
+
+      const providerFields = {
+        name: resolved.name || resolved.title || resolved.mainText || '',
+        placeId: resolved.placeId || '',
+        address: addrStr,
+        city: resolved.city || parsedAddr.city || '',
+        state: resolved.state || parsedAddr.state || '',
+        country: resolved.country || parsedAddr.country || '',
+        postalCode: resolved.postalCode || parsedAddr.postalCode || '',
+        latitude: resolved.latitude != null ? String(resolved.latitude) : '',
+        longitude: resolved.longitude != null ? String(resolved.longitude) : '',
+        contactNumber: resolved.phone || resolved.contactNumber || '',
+        websiteUrl: resolved.websiteUrl || '',
+        rating: resolved.rating != null ? String(resolved.rating) : '',
+        source: resolved.source || (suggestion.isDatabaseMatch ? 'mongodb' : 'external'),
+      };
+
+      const providerImages = Array.isArray(resolved.images) && resolved.images.length > 0
+        ? resolved.images.map((img) => (typeof img === 'object' && img?.url ? img.url : img)).filter(Boolean).slice(0, 8)
+        : (resolved.imageLink ? [resolved.imageLink] : []);
+
+      // Protect manually edited fields from being overwritten silently
+      const editedSet = editedHotelFieldsRef.current;
+      const skippedKeys = [];
+
+      setHotelModalForm((prev) => {
+        const next = { ...prev };
+        Object.entries(providerFields).forEach(([k, v]) => {
+          if (!v && v !== 0) return;
+          if (k === 'name' || k === 'placeId' || k === 'source') {
+            next[k] = v;
+            return;
+          }
+          const isManuallyEdited = editedSet.has(k);
+          const isExistingDiff = modalMode === 'edit' && prev[k] && String(prev[k]).trim() !== '' && String(prev[k]).trim() !== String(v).trim();
+          if (isManuallyEdited || isExistingDiff) {
+            skippedKeys.push(k);
+          } else {
+            next[k] = v;
+          }
+        });
+        if (providerImages.length > 0 && (!editedSet.has('images') && prev.images.length === 0)) {
+          next.images = providerImages;
+          next.imageLink = providerImages[0];
+        }
+        return next;
+      });
+
+      if (skippedKeys.length > 0) {
+        setPendingProviderOverwrite({
+          fields: providerFields,
+          images: providerImages,
+          skippedKeys,
+        });
+      }
+
+      const providerTag = providerFields.source === 'google_places'
+        ? 'Google Places'
+        : providerFields.source === 'mongodb'
+          ? 'Portal Database'
+          : providerFields.source === 'photon_komoot'
+            ? 'Komoot Photon'
+            : 'OpenStreetMap Nominatim';
+      showToast(`Populated verified details for "${providerFields.name}" (${providerTag}). Review before saving.`, 'info');
+    } catch (err) {
+      showToast(`Could not load full details: ${err.message}`, 'error');
+    } finally {
+      setIsFetchingHotelSuggestion(false);
+    }
+  };
+
+  const handleApplyProviderOverwrite = () => {
+    if (!pendingProviderOverwrite) return;
+    const { fields, images } = pendingProviderOverwrite;
+    setHotelModalForm((prev) => {
+      const next = { ...prev };
+      Object.entries(fields).forEach(([k, v]) => {
+        if (v !== '' && v != null) next[k] = v;
+      });
+      if (images && images.length > 0) {
+        next.images = images;
+        next.imageLink = images[0];
+      }
+      return next;
+    });
+    setPendingProviderOverwrite(null);
+    showToast('Applied all provider fields to the form.', 'success');
+  };
+
+  const handleAddHotelModalImageUrl = () => {
+    const cleanUrl = hotelModalImageInput.trim();
+    if (!cleanUrl) return;
+    if (!/^https?:\/\//i.test(cleanUrl) && !cleanUrl.startsWith('/api/')) {
+      setHotelModalError('Please enter a valid image URL starting with http:// or https://');
+      return;
+    }
+    editedHotelFieldsRef.current.add('images');
+    setHotelModalForm((prev) => {
+      const existing = Array.isArray(prev.images) ? prev.images : [];
+      if (existing.length >= 8) return prev;
+      const updated = [...existing, cleanUrl];
+      return { ...prev, images: updated, imageLink: updated[0] || cleanUrl };
+    });
+    setHotelModalImageInput('');
+    setHotelModalError('');
+  };
+
+  const handleRemoveHotelModalImage = (idxToRemove) => {
+    editedHotelFieldsRef.current.add('images');
+    setHotelModalForm((prev) => {
+      const updated = (prev.images || []).filter((_, i) => i !== idxToRemove);
+      return { ...prev, images: updated, imageLink: updated[0] || '' };
+    });
+  };
+
+  const handleHotelModalFileSelect = async (e) => {
+    const files = e.target?.files;
+    if (!files || files.length === 0) return;
+    const targetId = editingItem?.hotelPropertyId || editingItem?.id || 'draft';
+    setIsFetchingHotelSuggestion(true);
+    try {
+      const uploadedUrls = [];
+      for (let i = 0; i < files.length; i++) {
+        if ((hotelModalForm.images?.length || 0) + uploadedUrls.length >= 8) break;
+        const file = files[i];
+        const upRes = await apiService.uploadHotelPicture(targetId, file);
+        if (upRes && upRes.success && upRes.url) {
+          uploadedUrls.push(upRes.url);
+        } else {
+          const dataUrl = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = (ev) => resolve(ev.target.result);
+            reader.readAsDataURL(file);
+          });
+          if (dataUrl) uploadedUrls.push(dataUrl);
+        }
+      }
+      if (uploadedUrls.length > 0) {
+        editedHotelFieldsRef.current.add('images');
+        setHotelModalForm((prev) => {
+          const updated = [...(prev.images || []), ...uploadedUrls].slice(0, 8);
+          return { ...prev, images: updated, imageLink: updated[0] || '' };
+        });
+        showToast(`Added ${uploadedUrls.length} image(s) to property form.`);
+      }
+    } catch (err) {
+      showToast(`Image upload failed: ${err.message}`, 'error');
+    } finally {
+      setIsFetchingHotelSuggestion(false);
+      if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleToggleHotelModalPayment = (methodName) => {
+    editedHotelFieldsRef.current.add('paymentMethods');
+    setHotelModalForm((prev) => {
+      const list = Array.isArray(prev.paymentMethods) ? prev.paymentMethods : [];
+      const exists = list.some((m) => m.toLowerCase() === methodName.toLowerCase());
+      const updated = exists
+        ? list.filter((m) => m.toLowerCase() !== methodName.toLowerCase())
+        : [...list, methodName];
+      return { ...prev, paymentMethods: updated };
+    });
+  };
+
   const handleOpenCreateModal = (category) => {
     setModalCategory(category);
     setModalMode('create');
     setEditingItem(null);
+    setItemModalError('');
+
+    if (category === 'hotels') {
+      editedHotelFieldsRef.current = new Set();
+      setHotelModalForm(INITIAL_HOTEL_MODAL_FORM);
+      setHotelModalImageInput('');
+      setHotelModalError('');
+      setPendingProviderOverwrite(null);
+      setItemModalVisible(true);
+      return;
+    }
+
+    const isDiningCategory =
+      category === 'restaurants' ||
+      category === 'takeaway' ||
+      category === 'delivery' ||
+      category === 'homeDelivery';
+
     setFormFields({
       title: '',
       subtitle: '',
-      location: currentActiveHotel?.city || '',
-      distance: '0.8 km from Hotel',
-      price:
-        category === 'hotels'
-          ? '₹8,500 / night'
-          : category === 'restaurants'
-            ? '₹₹₹₹'
-            : category === 'gyms'
-              ? '₹1,500 / day pass'
-              : (category === 'pools' || category === 'swimming_pools')
-                ? 'Resident Access Available'
-                : category === 'facilities'
-                  ? 'Complimentary'
-                  : category === 'takeaway'
-                    ? 'Min ₹400'
-                    : 'Free Suite Delivery',
-      rating: '4.8',
-      imageLink:
-        category === 'hotels'
-          ? 'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=1200&q=80'
-          : category === 'restaurants'
-            ? 'https://images.unsplash.com/photo-1517248135467-4c7edcad34c4?w=800&q=80'
-            : category === 'gyms'
-              ? 'https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=800&q=80'
-              : (category === 'pools' || category === 'swimming_pools')
-                ? 'https://images.unsplash.com/photo-1576013551627-0cc20b96c2a7?w=800&q=80'
-                : category === 'facilities'
-                  ? 'https://images.unsplash.com/photo-1540555700478-4be289fbecef?w=800&q=80'
-                  : category === 'takeaway'
-                    ? 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=800&q=80'
-                    : 'https://images.unsplash.com/photo-1526367790999-0150786686a2?w=800&q=80',
+      location: isDiningCategory ? '' : (currentActiveHotel?.city || ''),
+      distance: '',
+      price: '',
+      rating: '',
+      imageLink: isDiningCategory
+        ? ''
+        : category === 'gyms'
+          ? 'https://images.unsplash.com/photo-1534438327276-14e5300c3a48?w=800&q=80'
+          : (category === 'pools' || category === 'swimming_pools')
+            ? 'https://images.unsplash.com/photo-1576013551627-0cc20b96c2a7?w=800&q=80'
+            : category === 'facilities'
+              ? 'https://images.unsplash.com/photo-1540555700478-4be289fbecef?w=800&q=80'
+              : '',
       availability: 'Available',
-      cuisine: 'Continental & Indian Fusion',
-      timings: '6:00 AM - 10:00 PM Daily',
+      cuisine: '',
+      timings: '',
       takeawayEnabled: true,
       homeDeliveryEnabled: true,
-      timeEstimate: '15 mins ready',
+      timeEstimate: '',
       paymentMethods: ['UPI', 'Credit Card', 'Cash'],
     });
     setItemModalVisible(true);
@@ -1332,11 +1714,51 @@ export default function AdminDashboardScreen({
     setModalCategory(category);
     setModalMode('edit');
     setEditingItem(item);
+    setItemModalError('');
+
+    if (category === 'hotels') {
+      editedHotelFieldsRef.current = new Set();
+      const addrStr = item.address || item.location || '';
+      const parsedAddr = parseAddressComponents(addrStr);
+      const imgs = Array.isArray(item.images) && item.images.length > 0
+        ? item.images.map((im) => (typeof im === 'object' && im?.url ? im.url : im)).filter(Boolean)
+        : (item.imageLink ? [item.imageLink] : []);
+
+      setHotelModalForm({
+        name: item.name || item.title || '',
+        subtitle: item.subtitle || item.shortDescription || '',
+        placeId: item.googlePlaceId || item.placeId || '',
+        address: addrStr,
+        city: item.city && item.city !== 'Local Area' ? item.city : parsedAddr.city,
+        state: item.state || parsedAddr.state,
+        country: item.country || parsedAddr.country,
+        postalCode: item.postalCode || parsedAddr.postalCode,
+        latitude: item.latitude != null ? String(item.latitude) : '',
+        longitude: item.longitude != null ? String(item.longitude) : '',
+        contactNumber: item.contactNumber || item.phone || '',
+        websiteUrl: item.websiteUrl || '',
+        pricePerNight: item.pricePerNight || '',
+        rating: item.rating != null ? String(item.rating) : '',
+        availability: item.availability || 'Available',
+        imageLink: imgs[0] || item.imageLink || '',
+        images: imgs,
+        paymentMethods: Array.isArray(item.paymentMethods) && item.paymentMethods.length > 0
+          ? item.paymentMethods
+          : INITIAL_HOTEL_MODAL_FORM.paymentMethods,
+        source: item.source || 'mongodb',
+      });
+      setHotelModalImageInput('');
+      setHotelModalError('');
+      setPendingProviderOverwrite(null);
+      setItemModalVisible(true);
+      return;
+    }
+
     setFormFields({
       title: item.title || item.name || '',
-      subtitle: item.subtitle || item.shortDescription || '',
-      location: item.location || '',
-      distance: item.distance || '',
+      subtitle: item.subtitle || item.shortDescription || item.description || '',
+      location: item.location || item.address || '',
+      distance: item.deliveryRadius || item.radius || item.distance || '',
       price: String(
         item.pricePerNight ||
         item.priceRange ||
@@ -1346,14 +1768,14 @@ export default function AdminDashboardScreen({
         item.price ||
         ''
       ),
-      rating: String(item.rating || '4.8'),
+      rating: item.rating != null && item.rating !== '' ? String(item.rating) : '',
       imageLink: item.imageLink || '',
       availability: item.availability || 'Available',
       cuisine: item.cuisine || '',
       timings: item.timings || item.timing || '',
       takeawayEnabled: Boolean(item.takeaway),
       homeDeliveryEnabled: Boolean(item.homeDelivery),
-      timeEstimate: item.takeawayTime || item.deliveryTime || '',
+      timeEstimate: item.takeawayTime || item.deliveryTime || item.timings || '',
       paymentMethods: Array.isArray(item.paymentMethods)
         ? item.paymentMethods
         : ['UPI', 'Credit Card', 'Cash'],
@@ -1362,24 +1784,77 @@ export default function AdminDashboardScreen({
   };
 
   const handleSaveItem = async () => {
-    if (!formFields.title.trim()) {
-      showToast('Title / Name is required', 'error');
-      return;
-    }
-    setIsLoading(true);
-    try {
-      if (modalCategory === 'hotels') {
-        const payload = {
-          title: formFields.title,
-          subtitle: formFields.subtitle,
-          location: formFields.location,
-          distance: formFields.distance,
-          pricePerNight: formFields.price || '₹24,500 / night',
-          rating: parseFloat(formFields.rating) || 4.8,
-          imageLink: formFields.imageLink,
-          availability: formFields.availability,
-          paymentMethods: formFields.paymentMethods,
-        };
+    if (modalCategory === 'hotels') {
+      const cleanName = hotelModalForm.name.trim();
+      if (!cleanName) {
+        setHotelModalError('Hotel Name is required.');
+        showToast('Hotel Name is required', 'error');
+        return;
+      }
+
+      const latStr = hotelModalForm.latitude.trim();
+      const lngStr = hotelModalForm.longitude.trim();
+      let latNum = null;
+      let lngNum = null;
+
+      if (latStr !== '') {
+        latNum = parseFloat(latStr);
+        if (isNaN(latNum) || latNum < -90 || latNum > 90) {
+          setHotelModalError('Latitude must be a valid number between -90 and 90.');
+          return;
+        }
+      }
+      if (lngStr !== '') {
+        lngNum = parseFloat(lngStr);
+        if (isNaN(lngNum) || lngNum < -180 || lngNum > 180) {
+          setHotelModalError('Longitude must be a valid number between -180 and 180.');
+          return;
+        }
+      }
+
+      const ratingStr = hotelModalForm.rating.trim();
+      let ratingNum = null;
+      if (ratingStr !== '') {
+        ratingNum = parseFloat(ratingStr);
+        if (isNaN(ratingNum) || ratingNum < 0 || ratingNum > 5) {
+          setHotelModalError('Rating must be between 0.0 and 5.0.');
+          return;
+        }
+      }
+
+      const composedAddress = hotelModalForm.address.trim() || [
+        hotelModalForm.city.trim(),
+        hotelModalForm.state.trim(),
+        hotelModalForm.postalCode.trim(),
+        hotelModalForm.country.trim(),
+      ].filter(Boolean).join(', ');
+
+      const cleanImages = (hotelModalForm.images || []).filter(Boolean);
+      const heroImg = cleanImages[0] || hotelModalForm.imageLink.trim() || '';
+
+      const payload = {
+        name: cleanName,
+        title: cleanName,
+        hotelName: cleanName,
+        subtitle: hotelModalForm.subtitle.trim(),
+        address: composedAddress,
+        hotelAddress: composedAddress,
+        location: composedAddress || hotelModalForm.city.trim(),
+        city: hotelModalForm.city.trim(),
+        latitude: latNum,
+        longitude: lngNum,
+        contactNumber: hotelModalForm.contactNumber.trim(),
+        pricePerNight: hotelModalForm.pricePerNight.trim(),
+        rating: ratingNum,
+        imageLink: heroImg,
+        images: cleanImages.length > 0 ? cleanImages : (heroImg ? [heroImg] : []),
+        availability: hotelModalForm.availability || 'Available',
+        paymentMethods: hotelModalForm.paymentMethods || [],
+      };
+
+      setHotelModalError('');
+      setIsLoading(true);
+      try {
         if (modalMode === 'create') {
           const res = await apiService.createHotel(payload);
           const newItem = (res && res.data) ? res.data : { ...payload, id: `hotel-${Date.now()}` };
@@ -1387,38 +1862,77 @@ export default function AdminDashboardScreen({
           const activated = activeHotelService.saveAndActivateHotel(newItem);
           setCurrentActiveHotel(activated);
           if (onSetActiveHotel) onSetActiveHotel(activated);
-          showToast(`Created & Activated hotel "${formFields.title}"!`);
+          logActivity(`Registered new hotel: "${cleanName}" (${newItem.status || 'pending'})`, 'hotel');
+          showToast(`Created hotel "${cleanName}"!`);
         } else if (editingItem) {
-          const res = await apiService.updateHotel(editingItem.id, payload);
+          const targetId = editingItem.hotelPropertyId || editingItem.id;
+          const res = await apiService.updateHotel(targetId, payload);
           const updatedItem = (res && res.data) ? res.data : { ...editingItem, ...payload };
           setHotels((prev) =>
-            prev.map((h) => (h.id === editingItem.id ? { ...h, ...payload } : h))
+            prev.map((h) => ((h.hotelPropertyId || h.id) === targetId ? updatedItem : h))
           );
-          if (currentActiveHotel?.id === editingItem.id) {
-            const saved = activeHotelService.saveAndActivateHotel({ ...currentActiveHotel, ...payload });
+          if ((currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id) === targetId) {
+            const saved = activeHotelService.saveAndActivateHotel({ ...currentActiveHotel, ...updatedItem });
             setCurrentActiveHotel(saved);
             if (onSetActiveHotel) onSetActiveHotel(saved);
           }
-          showToast(`Updated hotel "${formFields.title}"!`);
+          logActivity(`Updated hotel profile: "${cleanName}"`, 'hotel');
+          showToast(`Updated hotel "${cleanName}"!`);
         }
-      } else if (modalCategory === 'restaurants') {
+        setItemModalVisible(false);
+        loadAllAdminData();
+      } catch (err) {
+        const msg = err.message || 'Failed to save hotel';
+        setHotelModalError(msg);
+        showToast('Error saving hotel: ' + msg, 'error');
+      } finally {
+        setIsLoading(false);
+      }
+      return;
+    }
+
+    const cleanTitle = formFields.title.trim();
+    if (!cleanTitle) {
+      setItemModalError('Name / Title is required.');
+      showToast('Title / Name is required', 'error');
+      return;
+    }
+
+    const ratingStr = String(formFields.rating || '').trim();
+    let parsedRating = null;
+    if (ratingStr !== '') {
+      parsedRating = Number(ratingStr);
+      if (!Number.isFinite(parsedRating) || parsedRating < 0 || parsedRating > 5) {
+        setItemModalError('Rating must be a valid number between 0 and 5.');
+        return;
+      }
+    }
+
+    setItemModalError('');
+    setIsLoading(true);
+    try {
+      const targetPropId = currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id;
+      if (modalCategory === 'restaurants') {
+        const cleanPrice = formFields.price.trim();
+        const cleanLoc = formFields.location.trim();
+        const cleanDist = formFields.distance.trim();
         const payload = {
-          title: formFields.title,
-          subtitle: formFields.subtitle,
-          cuisine: formFields.cuisine || 'Continental',
-          location: formFields.location,
-          address: formFields.location,
-          distance: formFields.distance,
-          hotelDistance: formFields.distance,
-          priceRange: formFields.price || '₹₹₹₹',
-          price: formFields.price || '₹₹₹₹',
-          rating: parseFloat(formFields.rating) || 4.8,
-          imageLink: formFields.imageLink,
+          title: cleanTitle,
+          subtitle: formFields.subtitle.trim(),
+          cuisine: formFields.cuisine.trim(),
+          location: cleanLoc,
+          address: cleanLoc,
+          distance: cleanDist,
+          hotelDistance: cleanDist,
+          priceRange: cleanPrice,
+          price: cleanPrice,
+          rating: parsedRating,
+          imageLink: formFields.imageLink.trim(),
           availability: formFields.availability,
           takeaway: formFields.takeawayEnabled,
           homeDelivery: formFields.homeDeliveryEnabled,
-          timings: formFields.timings || '12:00 PM - 11:30 PM',
-          hotelPropertyId: currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || '1000000001',
+          timings: formFields.timings.trim(),
+          ...(targetPropId ? { hotelPropertyId: targetPropId } : {}),
         };
         if (modalMode === 'create') {
           const res = await apiService.createRestaurant(payload);
@@ -1430,7 +1944,7 @@ export default function AdminDashboardScreen({
             setCurrentActiveHotel(updatedHotel);
             if (onSetActiveHotel) onSetActiveHotel(updatedHotel);
           }
-          showToast(`Created restaurant "${formFields.title}"!`);
+          showToast(`Created restaurant "${cleanTitle}"!`);
         } else if (editingItem) {
           await apiService.updateRestaurant(editingItem.id, payload);
           setRestaurants((prev) =>
@@ -1442,7 +1956,7 @@ export default function AdminDashboardScreen({
             setCurrentActiveHotel(updatedHotel);
             if (onSetActiveHotel) onSetActiveHotel(updatedHotel);
           }
-          showToast(`Updated restaurant "${formFields.title}"!`);
+          showToast(`Updated restaurant "${cleanTitle}"!`);
         }
       } else if (modalCategory === 'gyms') {
         const payload = {
@@ -1452,12 +1966,12 @@ export default function AdminDashboardScreen({
           address: formFields.location,
           distance: formFields.distance,
           hotelDistance: formFields.distance,
-          passPrice: formFields.price || '₹1,500 / day pass',
-          price: formFields.price || '₹1,500 / day pass',
-          rating: parseFloat(formFields.rating) || 4.8,
+          passPrice: formFields.price || '',
+          price: formFields.price || '',
+          rating: formFields.rating ? (parseFloat(formFields.rating) || null) : null,
           imageLink: formFields.imageLink,
           availability: formFields.availability,
-          timings: formFields.timings || '6:00 AM - 10:00 PM Daily',
+          timings: formFields.timings || '',
           hotelPropertyId: currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || '1000000001',
         };
         if (modalMode === 'create') {
@@ -1490,11 +2004,11 @@ export default function AdminDashboardScreen({
           address: formFields.location,
           distance: formFields.distance,
           hotelDistance: formFields.distance,
-          price: formFields.price || 'Complimentary for Resident Guests',
-          rating: parseFloat(formFields.rating) || 4.9,
+          price: formFields.price || '',
+          rating: formFields.rating ? (parseFloat(formFields.rating) || null) : null,
           imageLink: formFields.imageLink,
           availability: formFields.availability,
-          timings: formFields.timings || '6:00 AM - 9:00 PM Daily',
+          timings: formFields.timings || '',
           category: 'pools',
           hotelPropertyId: currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || '1000000001',
         };
@@ -1521,21 +2035,25 @@ export default function AdminDashboardScreen({
           showToast(`Updated swimming pool "${formFields.title}"!`);
         }
       } else if (modalCategory === 'takeaway') {
+        const cleanPrice = formFields.price.trim();
+        const cleanLoc = formFields.location.trim();
+        const cleanDist = formFields.distance.trim();
+        const cleanTime = formFields.timeEstimate.trim();
         const payload = {
-          title: formFields.title,
-          subtitle: formFields.subtitle,
-          location: formFields.location,
-          address: formFields.location,
-          distance: formFields.distance,
-          hotelDistance: formFields.distance,
-          minOrder: formFields.price || 'Min ₹400',
-          price: formFields.price || 'Min ₹400',
-          rating: parseFloat(formFields.rating) || 4.8,
-          imageLink: formFields.imageLink,
+          title: cleanTitle,
+          subtitle: formFields.subtitle.trim(),
+          location: cleanLoc,
+          address: cleanLoc,
+          distance: cleanDist,
+          hotelDistance: cleanDist,
+          minOrder: cleanPrice,
+          price: cleanPrice,
+          rating: parsedRating,
+          imageLink: formFields.imageLink.trim(),
           availability: formFields.availability,
-          takeawayTime: formFields.timeEstimate || '15 mins ready',
-          timings: formFields.timeEstimate || '15 mins ready',
-          hotelPropertyId: currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || '1000000001',
+          takeawayTime: cleanTime,
+          timings: cleanTime,
+          ...(targetPropId ? { hotelPropertyId: targetPropId } : {}),
         };
         if (modalMode === 'create') {
           const res = await apiService.createTakeaway(payload);
@@ -1546,7 +2064,7 @@ export default function AdminDashboardScreen({
             setCurrentActiveHotel(updatedHotel);
             if (onSetActiveHotel) onSetActiveHotel(updatedHotel);
           }
-          showToast(`Created takeaway "${formFields.title}"!`);
+          showToast(`Created takeaway "${cleanTitle}"!`);
         } else if (editingItem) {
           await apiService.updateTakeaway(editingItem.id, payload);
           setTakeaway((prev) =>
@@ -1557,24 +2075,29 @@ export default function AdminDashboardScreen({
             setCurrentActiveHotel(updatedHotel);
             if (onSetActiveHotel) onSetActiveHotel(updatedHotel);
           }
-          showToast(`Updated takeaway "${formFields.title}"!`);
+          showToast(`Updated takeaway "${cleanTitle}"!`);
         }
       } else if (modalCategory === 'delivery') {
+        const cleanFee = formFields.price.trim();
+        const cleanLoc = formFields.location.trim();
+        const cleanRadius = formFields.distance.trim();
+        const cleanTime = formFields.timeEstimate.trim();
         const payload = {
-          title: formFields.title,
-          subtitle: formFields.subtitle,
-          location: formFields.location,
-          address: formFields.location,
-          radius: formFields.distance || '5 km',
-          distance: formFields.distance || '5 km',
-          deliveryFee: formFields.price || 'Free Suite Delivery',
-          price: formFields.price || 'Free Suite Delivery',
-          rating: parseFloat(formFields.rating) || 4.8,
-          imageLink: formFields.imageLink,
+          title: cleanTitle,
+          subtitle: formFields.subtitle.trim(),
+          location: cleanLoc,
+          address: cleanLoc,
+          radius: cleanRadius,
+          deliveryRadius: cleanRadius,
+          distance: cleanRadius,
+          deliveryFee: cleanFee,
+          price: cleanFee,
+          rating: parsedRating,
+          imageLink: formFields.imageLink.trim(),
           availability: formFields.availability,
-          deliveryTime: formFields.timeEstimate || '25-30 mins',
-          timings: formFields.timeEstimate || '25-30 mins',
-          hotelPropertyId: currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || '1000000001',
+          deliveryTime: cleanTime,
+          timings: cleanTime,
+          ...(targetPropId ? { hotelPropertyId: targetPropId } : {}),
         };
         if (modalMode === 'create') {
           const res = await apiService.createHomeDelivery(payload);
@@ -1585,7 +2108,7 @@ export default function AdminDashboardScreen({
             setCurrentActiveHotel(updatedHotel);
             if (onSetActiveHotel) onSetActiveHotel(updatedHotel);
           }
-          showToast(`Created delivery service "${formFields.title}"!`);
+          showToast(`Created delivery service "${cleanTitle}"!`);
         } else if (editingItem) {
           await apiService.updateHomeDelivery(editingItem.id, payload);
           setHomeDelivery((prev) =>
@@ -1596,7 +2119,7 @@ export default function AdminDashboardScreen({
             setCurrentActiveHotel(updatedHotel);
             if (onSetActiveHotel) onSetActiveHotel(updatedHotel);
           }
-          showToast(`Updated delivery partner "${formFields.title}"!`);
+          showToast(`Updated delivery partner "${cleanTitle}"!`);
         }
       } else if (modalCategory === 'facilities') {
         const payload = {
@@ -1604,13 +2127,13 @@ export default function AdminDashboardScreen({
           subtitle: formFields.subtitle,
           location: formFields.location,
           address: formFields.location,
-          distance: formFields.distance || 'On-Property',
-          hotelDistance: formFields.distance || 'On-Property',
-          price: formFields.price || 'Complimentary',
-          rating: parseFloat(formFields.rating) || 4.9,
+          distance: formFields.distance || '',
+          hotelDistance: formFields.distance || '',
+          price: formFields.price || '',
+          rating: formFields.rating ? (parseFloat(formFields.rating) || null) : null,
           imageLink: formFields.imageLink,
           availability: formFields.availability,
-          timings: formFields.timings || '24/7 Service',
+          timings: formFields.timings || '',
           category: 'facilities',
           hotelPropertyId: currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || '1000000001',
         };
@@ -1647,9 +2170,9 @@ export default function AdminDashboardScreen({
   };
 
   // Delete Item
-  const handleDeleteItem = async (category, item) => {
+  const handleDeleteItem = async (category, item, skipConfirm = false) => {
     const itemName = item.title || item.name || 'this item';
-    if (Platform.OS === 'web') {
+    if (!skipConfirm && Platform.OS === 'web') {
       if (!window.confirm(`Are you sure you want to delete "${itemName}"?`)) {
         return;
       }
@@ -1697,6 +2220,31 @@ export default function AdminDashboardScreen({
     } finally {
       setIsLoading(false);
     }
+  };
+
+  // Trigger Confirmation Dialog for Dining & Food Service Deletions
+  const requestDeleteDiningItem = (category, item) => {
+    const itemName = item?.title || item?.name || 'this item';
+    const catLabel =
+      category === 'restaurants'
+        ? 'Restaurant / Dining Outlet'
+        : category === 'takeaway'
+          ? 'Takeaway Partner'
+          : 'Home Delivery Service';
+    setDiningConfirmAction({
+      category,
+      item,
+      title: `Remove ${catLabel}?`,
+      message: `This will permanently delete "${itemName}" from ${currentActiveHotel?.name || 'the active property'} in MongoDB and remove it from the Guest Portal.`,
+      confirmLabel: 'Confirm Delete',
+    });
+  };
+
+  const handleConfirmDiningDelete = async () => {
+    if (!diningConfirmAction) return;
+    const { category, item } = diningConfirmAction;
+    setDiningConfirmAction(null);
+    await handleDeleteItem(category, item, true);
   };
 
   // Delete Booking
@@ -1926,11 +2474,11 @@ export default function AdminDashboardScreen({
           <Text style={styles.presetSectionTitle}>HOTEL SEARCH DIRECTORY</Text>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
             <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#4E9F76' }} />
-            <Text style={{ color: '#C5A46D', fontSize: 11, fontWeight: '600' }}>Google-Style Autocomplete</Text>
+            <Text style={{ color: '#C5A46D', fontSize: 11, fontWeight: '600' }}>Live Hotel Discovery</Text>
           </View>
         </View>
         <Text style={styles.presetSectionSub}>
-          Live suggestions while typing (>= 2 characters). Search MongoDB by hotel name, city, location, or address with instant partial and typo matching.
+          Live suggestions while typing (&gt;= 2 characters). Searches registered MongoDB properties and live external directories (OpenStreetMap Nominatim &amp; Komoot Photon).
         </Text>
 
         {/* Dedicated Google-Style Live Autocomplete Search Component */}
@@ -2023,9 +2571,12 @@ export default function AdminDashboardScreen({
               ) : null}
             </View>
           ) : (
-            <Text style={{ color: '#D49A3D', fontSize: 13, lineHeight: 18 }}>
-              ⏳ Your hotel has been submitted for approval. Please wait for Super Admin approval.
-            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <LucideIcon name="clock" size={14} color="#D49A3D" />
+              <Text style={{ color: '#D49A3D', fontSize: 13, lineHeight: 18 }}>
+                Your hotel has been submitted for approval. Please wait for Super Admin approval.
+              </Text>
+            </View>
           )}
         </View>
 
@@ -2161,7 +2712,7 @@ export default function AdminDashboardScreen({
 
                 {/* 10-Digit Unique ID Badge */}
                 <View style={styles.slotIdBadgeRow}>
-                  <Text style={styles.slotIdIcon}>🆔</Text>
+                  <LucideIcon name="tag" size={12} color="#C5A46D" />
                   <View style={{ flex: 1 }}>
                     <Text style={styles.slotIdLabel}>10-DIGIT UNIQUE ID:</Text>
                     <Text style={styles.slotIdValue}>{img.id}</Text>
@@ -2294,8 +2845,8 @@ export default function AdminDashboardScreen({
           >
             <Text style={styles.saveAndLaunchBtnText}>
               {currentActiveHotel?.status === 'approved'
-                ? ' LAUNCH GUEST WEBSITE →'
-                : '⏳ SUBMIT HOTEL FOR APPROVAL'}
+                ? 'LAUNCH GUEST WEBSITE →'
+                : 'SUBMIT HOTEL FOR APPROVAL'}
             </Text>
           </TouchableOpacity>
         </View>
@@ -2308,379 +2859,558 @@ export default function AdminDashboardScreen({
   // RENDER TAB: OVERVIEW (EXECUTIVE ADMIN DASHBOARD)
   // ===========================================================================
   const renderOverviewTab = () => {
-    const nearbyCount = Object.values(currentActiveHotel?.nearby || {}).reduce(
-      (acc, list) => acc + (Array.isArray(list) ? list.length : 0),
+    const nearbyEntries = Object.entries(currentActiveHotel?.nearby || {});
+    const nearbyCount = nearbyEntries.reduce(
+      (acc, [, list]) => acc + (Array.isArray(list) ? list.length : 0),
       0
     );
-    const totalComponents =
+    const configuredNearbyCategories = nearbyEntries.filter(
+      ([, list]) => Array.isArray(list) && list.length > 0
+    ).length;
+
+    const countAvail = (list) =>
+      Array.isArray(list)
+        ? list.filter((item) => item.availability === 'Available' || !item.availability).length
+        : 0;
+
+    const inHouseServicesCount =
       restaurants.length +
       gyms.length +
       pools.length +
       facilities.length +
       takeaway.length +
-      homeDelivery.length +
-      nearbyCount;
+      homeDelivery.length;
+
+    const totalComponents = inHouseServicesCount + nearbyCount;
 
     const approvedHotelsCount = hotels.filter((h) => (h.status || 'pending').toLowerCase() === 'approved').length;
     const pendingHotelsCount = hotels.filter((h) => (h.status || 'pending').toLowerCase() === 'pending').length;
     const paidHotelsCount = hotels.filter((h) => (h.paymentStatus || 'Paid').toLowerCase() === 'paid').length;
 
+    const hasGpsOrigin =
+      currentActiveHotel?.latitude != null && currentActiveHotel?.longitude != null;
+    const activePaymentMethodsCount = Array.isArray(currentActiveHotel?.paymentMethods)
+      ? currentActiveHotel.paymentMethods.length
+      : 0;
+    const activePaymentStatus = currentActiveHotel?.paymentStatus || null;
+    const activePhotoCount = Array.isArray(currentActiveHotel?.images) && currentActiveHotel.images.length > 0
+      ? currentActiveHotel.images.length
+      : Array.isArray(hotelImages) && hotelImages.length > 0
+        ? hotelImages.length
+        : currentActiveHotel?.imageLink
+          ? 1
+          : 0;
+    const activeThumbUrl =
+      currentActiveHotel?.imageLink ||
+      (Array.isArray(currentActiveHotel?.images) && currentActiveHotel.images[0]) ||
+      null;
+
+    const metricCardLayoutStyle = isLargeDesktop
+      ? styles.metricCardQuarter
+      : width >= 540
+        ? styles.metricCardHalf
+        : styles.metricCardFull;
+
+    const metricsData = [
+      {
+        key: 'restaurants',
+        label: 'Restaurants & Dining',
+        value: restaurants.length,
+        sub: `${countAvail(restaurants)} available`,
+        icon: 'utensils',
+        tab: 'restaurants',
+      },
+      {
+        key: 'gyms',
+        label: 'Gyms & Wellness',
+        value: gyms.length,
+        sub: `${countAvail(gyms)} available`,
+        icon: 'dumbbell',
+        tab: 'gyms',
+      },
+      {
+        key: 'pools',
+        label: 'Swimming Pools',
+        value: pools.length,
+        sub: `${countAvail(pools)} available`,
+        icon: 'waves',
+        tab: 'pools',
+      },
+      {
+        key: 'facilities',
+        label: 'Hotel Facilities',
+        value: facilities.length,
+        sub: `${countAvail(facilities)} available`,
+        icon: 'sparkles',
+        tab: 'facilities',
+      },
+      {
+        key: 'takeaway_delivery',
+        label: 'Takeaway & Delivery',
+        value: takeaway.length + homeDelivery.length,
+        sub: `${takeaway.length} takeaway • ${homeDelivery.length} delivery`,
+        icon: 'shopping-bag',
+        tab: 'takeaway',
+      },
+      {
+        key: 'nearby',
+        label: 'Curated Nearby Places',
+        value: nearbyCount,
+        sub: `${configuredNearbyCategories} ${configuredNearbyCategories === 1 ? 'category' : 'categories'} configured`,
+        icon: 'compass',
+        tab: 'places_manager',
+      },
+      {
+        key: 'hotels',
+        label: 'Registered Hotels',
+        value: hotels.length,
+        sub: `${approvedHotelsCount} approved • ${pendingHotelsCount} pending`,
+        icon: 'building-2',
+        tab: 'hotels',
+      },
+      {
+        key: 'payments',
+        label: 'Hotels Settled',
+        value: `${paidHotelsCount} / ${hotels.length}`,
+        sub: 'Account settlement status',
+        icon: 'credit-card',
+        tab: 'payments',
+      },
+    ];
+
+    const operationalRows = [
+      {
+        key: 'op-dining',
+        icon: 'utensils',
+        title: 'Dining & Room Service',
+        detail: `${restaurants.length} dining • ${takeaway.length} takeaway • ${homeDelivery.length} delivery`,
+        statusLabel: `${countAvail(restaurants) + countAvail(takeaway) + countAvail(homeDelivery)} active`,
+        isReady: restaurants.length + takeaway.length + homeDelivery.length > 0,
+        tab: 'restaurants',
+      },
+      {
+        key: 'op-wellness',
+        icon: 'dumbbell',
+        title: 'Wellness, Gyms & Pools',
+        detail: `${gyms.length} fitness • ${pools.length} pools`,
+        statusLabel: `${countAvail(gyms) + countAvail(pools)} available`,
+        isReady: gyms.length + pools.length > 0,
+        tab: 'gyms',
+      },
+      {
+        key: 'op-facilities',
+        icon: 'sparkles',
+        title: 'Hotel Facilities & Concierge',
+        detail: `${facilities.length} configured amenities`,
+        statusLabel: `${countAvail(facilities)} available`,
+        isReady: facilities.length > 0,
+        tab: 'facilities',
+      },
+      {
+        key: 'op-nearby',
+        icon: 'compass',
+        title: 'Nearby Guest Directories',
+        detail: `${nearbyCount} curated places across ${configuredNearbyCategories} categories`,
+        statusLabel: nearbyCount > 0 ? 'Configured' : 'Empty',
+        isReady: nearbyCount > 0,
+        tab: 'places_manager',
+      },
+      {
+        key: 'op-setup',
+        icon: 'shield-check',
+        title: 'Location Origin & Billing',
+        detail: `${hasGpsOrigin ? 'GPS origin verified' : 'GPS coords unset'} • ${activePaymentMethodsCount} payment methods`,
+        statusLabel: activePaymentStatus || (hasGpsOrigin ? 'Ready' : 'Setup needed'),
+        isReady: hasGpsOrigin && activePaymentMethodsCount > 0,
+        tab: 'payments',
+      },
+    ];
+
+    const quickActions = [
+      {
+        key: 'qa-create',
+        icon: 'plus',
+        title: 'Add Restaurant or Amenity',
+        sub: 'Create a dining venue, gym, or service',
+        onPress: () => handleOpenCreateModal('restaurants'),
+      },
+      {
+        key: 'qa-hotels',
+        icon: 'building-2',
+        title: 'Hotels Directory',
+        sub: `Browse and manage ${hotels.length} properties`,
+        onPress: () => setActiveTab('hotels'),
+      },
+      {
+        key: 'qa-places',
+        icon: 'compass',
+        title: 'Nearby Places & Categories',
+        sub: 'Curate attractions, shopping & transit',
+        onPress: () => setActiveTab('places_manager'),
+      },
+      {
+        key: 'qa-payments',
+        icon: 'credit-card',
+        title: 'Hotel Payment Methods',
+        sub: `${activePaymentMethodsCount} active on current property`,
+        onPress: () => setActiveTab('payments'),
+      },
+      {
+        key: 'qa-availability',
+        icon: 'calendar',
+        title: '1-Click Availability Matrix',
+        sub: 'Toggle operational status across services',
+        onPress: () => setActiveTab('availability'),
+      },
+    ];
+
     return (
-      <View style={styles.tabContentContainer}>
-        {/* Executive Header Banner */}
-        <View style={styles.overviewHero}>
-          <View style={{ flex: 1 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 4, flexWrap: 'wrap' }}>
-              <Text style={styles.overviewGreeting}>HOTEL OPERATIONS & EXECUTIVE DASHBOARD</Text>
-              <View style={styles.liveDbPill}>
-                <View style={styles.liveDbDot} />
-                <Text style={styles.liveDbText}>Live MongoDB ({connectedDbName})</Text>
-              </View>
-            </View>
-            <Text style={styles.overviewSub}>
-              Multi-Property Administration • Real-Time Component Isolation • Synchronized with Guest Experience
+      <View style={styles.ovPageContainer}>
+        {/* 1. Clean Dashboard Overview Page Header */}
+        <View style={styles.ovHeaderBar}>
+          <View style={styles.ovHeaderTitleGroup}>
+            <Text style={styles.ovPageTitle}>Dashboard Overview</Text>
+            <Text style={styles.ovPageSubtitle} numberOfLines={2}>
+              {currentActiveHotel
+                ? `Real-time operations, service inventory, and setup status for ${currentActiveHotel.name}`
+                : 'Select or configure a property to manage services, nearby directories, and availability'}
             </Text>
           </View>
-          <View style={styles.overviewHeaderActions}>
+
+          <View style={styles.ovHeaderMetaRow}>
+            <View style={styles.liveDbPill}>
+              <View style={styles.liveDbDot} />
+              <Text style={styles.liveDbText}>MongoDB • {connectedDbName}</Text>
+            </View>
             <TouchableOpacity
-              style={styles.headerPrimaryActionBtn}
-              onPress={() => handleOpenCreateModal('restaurants')}
-              activeOpacity={0.85}
+              style={styles.ovRefreshBtn}
+              onPress={() => loadAllAdminData()}
+              activeOpacity={0.8}
+              disabled={isLoading}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <LucideIcon name="plus" size={14} color="#101114" />
-                <Text style={styles.headerPrimaryActionBtnText}>Add Component</Text>
-              </View>
+              <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
+              <Text style={styles.ovRefreshBtnText}>{isLoading ? 'Syncing...' : 'Refresh'}</Text>
             </TouchableOpacity>
-            {currentActiveHotel && (
-              <TouchableOpacity
-                style={styles.headerGuestLaunchBtn}
-                onPress={() => {
-                  if (onLaunchGuestWebsite) {
-                    onLaunchGuestWebsite(currentActiveHotel);
-                  } else if (onBackToGuestPortal) {
-                    onBackToGuestPortal();
-                  }
-                }}
-                activeOpacity={0.85}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <LucideIcon name="external-link" size={14} color="#F2EFE8" />
-                  <Text style={styles.headerGuestLaunchBtnText}>
-                    Open Guest Portal ({currentActiveHotel.city || 'Portal'})
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            )}
           </View>
         </View>
 
-        {/* Prominent Active Hotel Profile Card */}
-        <View style={styles.activeHotelProfileCard}>
-          <View style={styles.activeHotelProfileHeader}>
-            <View style={{ flex: 1 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                  <LucideIcon name="award" size={13} color="#C5A46D" />
-                  <Text style={styles.activeHotelBadgeText}>CURRENT ACTIVE HOTEL</Text>
-                </View>
-                <View style={[
-                  styles.statusBadgePill,
-                  currentActiveHotel?.status === 'approved'
-                    ? styles.statusBadgeApproved
-                    : currentActiveHotel?.status === 'rejected'
-                      ? styles.statusBadgeRejected
-                      : styles.statusBadgePending,
-                ]}>
-                  <Text style={styles.statusBadgePillText}>
-                    {(currentActiveHotel?.status || 'PENDING').toUpperCase()}
+        {/* 2. Top Workspace Row: Compact Active Hotel Context + Footprint Summary */}
+        <View style={[styles.ovTopRow, isDesktop && styles.ovTopRowDesktop]}>
+          {/* Left: Compact Active Property Context */}
+          <View style={[styles.ovPropertyCard, isDesktop && styles.ovPropertyCardDesktop]}>
+            <View style={styles.ovPropertyTopBar}>
+              <View style={styles.ovPropertyEyebrowRow}>
+                <Text style={styles.ovSectionEyebrow}>ACTIVE PROPERTY</Text>
+                {currentActiveHotel ? (
+                  <View
+                    style={[
+                      styles.statusBadgePill,
+                      currentActiveHotel.status === 'approved'
+                        ? styles.statusBadgeApproved
+                        : currentActiveHotel.status === 'rejected'
+                          ? styles.statusBadgeRejected
+                          : styles.statusBadgePending,
+                    ]}
+                  >
+                    <Text style={styles.statusBadgePillText}>
+                      {(currentActiveHotel.status || 'PENDING').toUpperCase()}
+                    </Text>
+                  </View>
+                ) : null}
+                {currentActiveHotel ? (
+                  <Text style={styles.ovPropertyIdTag}>
+                    ID: {currentActiveHotel.hotelPropertyId || currentActiveHotel.id || 'N/A'}
                   </Text>
-                </View>
+                ) : null}
               </View>
-              <Text style={styles.activeHotelNameText}>
-                {currentActiveHotel?.name || 'No Hotel Currently Selected'}
-              </Text>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 }}>
-                <LucideIcon name="map-pin" size={13} color="#A5A39D" />
-                <Text style={styles.activeHotelLocationText}>
-                  {currentActiveHotel?.address || currentActiveHotel?.city || 'Address unconfigured'}
-                </Text>
-              </View>
-              <View style={styles.activeHotelMetaRow}>
-                <Text style={styles.activeHotelMetaItem}>
-                  Coordinates: [{currentActiveHotel?.latitude != null ? Number(currentActiveHotel.latitude).toFixed(4) : 'N/A'}, {currentActiveHotel?.longitude != null ? Number(currentActiveHotel.longitude).toFixed(4) : 'N/A'}]
-                </Text>
-                <Text style={styles.activeHotelMetaDivider}>•</Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <LucideIcon name="star" size={12} color="#C5A46D" />
-                  <Text style={styles.activeHotelMetaItem}>{currentActiveHotel?.rating || '4.9'}</Text>
-                </View>
-                <Text style={styles.activeHotelMetaDivider}>•</Text>
-                <Text style={styles.activeHotelMetaItem}>{currentActiveHotel?.pricePerNight || '₹18,500 / night'}</Text>
-                <Text style={styles.activeHotelMetaDivider}>•</Text>
-                <Text style={styles.activeHotelMetaItem}>ID: {currentActiveHotel?.hotelPropertyId || currentActiveHotel?.id || 'N/A'}</Text>
-              </View>
-            </View>
-            <View style={styles.activeHotelProfileActions}>
-              <TouchableOpacity
-                style={styles.profileActionBtn}
-                onPress={() => setActiveTab('hotel_config')}
-                activeOpacity={0.8}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+
+              <View style={styles.ovPropertyActions}>
+                <TouchableOpacity
+                  style={styles.ovSecondaryActionBtn}
+                  onPress={() => setActiveTab('hotel_config')}
+                  activeOpacity={0.8}
+                >
                   <LucideIcon name="settings" size={13} color="#F2EFE8" />
-                  <Text style={styles.profileActionBtnText}>Configure</Text>
-                </View>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.profileSwitchActionBtn}
-                onPress={() => setHotelSwitcherOpen(true)}
-                activeOpacity={0.8}
-                accessibilityRole="button"
-                accessibilityLabel="Switch active hotel property"
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                  <Text style={styles.ovSecondaryActionText}>Configure</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.ovGoldOutlineBtn}
+                  onPress={() => setHotelSwitcherOpen(true)}
+                  activeOpacity={0.8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Switch active hotel property"
+                >
                   <LucideIcon name="arrow-left-right" size={13} color="#C5A46D" />
-                  <Text style={styles.profileSwitchActionBtnText}>
-                    Switch Property ({hotels.length})
+                  <Text style={styles.ovGoldOutlineText}>Switch ({hotels.length})</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+
+            <View style={styles.ovPropertyIdentityRow}>
+              <View style={styles.ovPropertyThumbWrap}>
+                {activeThumbUrl ? (
+                  <Image source={{ uri: activeThumbUrl }} style={styles.ovPropertyThumb} />
+                ) : (
+                  <LucideIcon name="hotel" size={20} color="#C5A46D" />
+                )}
+              </View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={styles.ovPropertyName} numberOfLines={1}>
+                  {currentActiveHotel?.name || 'No Property Currently Selected'}
+                </Text>
+                <View style={styles.ovPropertyAddressRow}>
+                  <LucideIcon name="map-pin" size={13} color="#A5A39D" />
+                  <Text style={styles.ovPropertyAddress} numberOfLines={1}>
+                    {currentActiveHotel?.address || currentActiveHotel?.city || 'Address unconfigured'}
                   </Text>
                 </View>
+              </View>
+            </View>
+
+            <View style={styles.ovPropertySpecsStrip}>
+              <View style={styles.ovSpecChip}>
+                <Text style={styles.ovSpecLabel}>Coordinates</Text>
+                <Text style={styles.ovSpecValue}>
+                  {hasGpsOrigin
+                    ? `${Number(currentActiveHotel.latitude).toFixed(4)}, ${Number(currentActiveHotel.longitude).toFixed(4)}`
+                    : 'Not configured'}
+                </Text>
+              </View>
+
+              {currentActiveHotel?.rating ? (
+                <View style={styles.ovSpecChip}>
+                  <Text style={styles.ovSpecLabel}>Rating</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                    <LucideIcon name="star" size={12} color="#C5A46D" />
+                    <Text style={styles.ovSpecValue}>{currentActiveHotel.rating}</Text>
+                  </View>
+                </View>
+              ) : null}
+
+              {currentActiveHotel?.pricePerNight ? (
+                <View style={styles.ovSpecChip}>
+                  <Text style={styles.ovSpecLabel}>Stored Rate</Text>
+                  <Text style={styles.ovSpecValue}>{currentActiveHotel.pricePerNight}</Text>
+                </View>
+              ) : null}
+
+              <View style={styles.ovSpecChip}>
+                <Text style={styles.ovSpecLabel}>Billing Status</Text>
+                <Text style={styles.ovSpecValue}>
+                  {activePaymentStatus || 'Unconfigured'} ({activePaymentMethodsCount} methods)
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Right: Compact Total Configured Footprint Summary */}
+          <View style={[styles.ovFootprintCard, isDesktop && styles.ovFootprintCardDesktop]}>
+            <View style={styles.ovFootprintTop}>
+              <Text style={styles.ovSectionEyebrow}>ACTIVE FOOTPRINT</Text>
+              <LucideIcon name="layers" size={16} color="#C5A46D" />
+            </View>
+
+            <View style={styles.ovFootprintValueRow}>
+              <Text style={styles.ovFootprintNumber}>{totalComponents}</Text>
+              <View style={styles.ovFootprintSplit}>
+                <Text style={styles.ovFootprintSplitLine}>{inHouseServicesCount} in-house services</Text>
+                <Text style={styles.ovFootprintSplitLine}>{nearbyCount} nearby places</Text>
+              </View>
+            </View>
+
+            <View style={styles.ovFootprintDivider} />
+
+            <View style={styles.ovFootprintMetaRow}>
+              <View style={styles.ovFootprintMetaItem}>
+                <Text style={styles.ovSpecLabel}>GPS Origin</Text>
+                <Text style={[styles.ovFootprintMetaVal, hasGpsOrigin ? styles.ovTextOk : styles.ovTextMuted]}>
+                  {hasGpsOrigin ? 'Verified' : 'Pending'}
+                </Text>
+              </View>
+              <View style={styles.ovFootprintMetaItem}>
+                <Text style={styles.ovSpecLabel}>Gallery</Text>
+                <Text style={styles.ovFootprintMetaVal}>
+                  {activePhotoCount} {activePhotoCount === 1 ? 'Photo' : 'Photos'}
+                </Text>
+              </View>
+              <View style={styles.ovFootprintMetaItem}>
+                <Text style={styles.ovSpecLabel}>Properties</Text>
+                <Text style={styles.ovFootprintMetaVal}>{hotels.length} Total</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+
+        {/* 3. Balanced Responsive Operational Metrics Grid (8 Existing Metrics) */}
+        <View style={styles.ovMetricsGrid}>
+          {metricsData.map((m) => (
+            <TouchableOpacity
+              key={m.key}
+              style={[styles.ovMetricCard, metricCardLayoutStyle]}
+              onPress={() => setActiveTab(m.tab)}
+              activeOpacity={0.82}
+            >
+              <View style={styles.ovMetricTopRow}>
+                <Text style={styles.ovMetricLabel} numberOfLines={1}>
+                  {m.label}
+                </Text>
+                <View style={styles.ovMetricIconBox}>
+                  <LucideIcon name={m.icon} size={15} color="#C5A46D" />
+                </View>
+              </View>
+              <Text style={styles.ovMetricValue}>{m.value}</Text>
+              <Text style={styles.ovMetricSub} numberOfLines={1}>
+                {m.sub}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* 4. Asymmetric Lower Workspace: Operations Overview + Quick Actions & Activity */}
+        <View style={[styles.ovLowerRow, isTwoColLower && styles.ovLowerRowDesktop]}>
+          {/* Left Column: Operations Overview */}
+          <View style={[styles.ovPanel, isTwoColLower && styles.ovOperationsCol]}>
+            <View style={styles.ovPanelHeader}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.ovPanelTitle}>Operations Overview</Text>
+                <Text style={styles.ovPanelSub}>
+                  Configured service readiness and availability counts
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.ovTextLinkBtn}
+                onPress={() => setActiveTab('availability')}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.ovTextLinkText}>Availability Matrix</Text>
+                <LucideIcon name="chevron-right" size={14} color="#C5A46D" />
               </TouchableOpacity>
             </View>
-          </View>
-        </View>
 
-        {/* Total Components Highlight & Category Metrics Grid */}
-        <View style={styles.metricsSummaryContainer}>
-          <View style={styles.totalComponentsHeroCard}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.totalComponentsLabel}>TOTAL ACTIVE COMPONENTS</Text>
-              <Text style={styles.totalComponentsNumber}>{totalComponents}</Text>
-              <Text style={styles.totalComponentsSub}>
-                Amenities, dining options, wellness facilities & curated places active for this property
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.addComponentDirectBtn}
-              onPress={() => handleOpenCreateModal('restaurants')}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.addComponentDirectBtnText}>+ Add New</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.metricsGrid}>
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('restaurants')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="utensils" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{restaurants.length}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Restaurants & Dining</Text>
-              <Text style={styles.metricSub}>Fine dining & multi-cuisine</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('gyms')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="dumbbell" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{gyms.length}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Gyms & Wellness</Text>
-              <Text style={styles.metricSub}>Fitness centers & day passes</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('pools')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="waves" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{pools.length}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Swimming Pools</Text>
-              <Text style={styles.metricSub}>Infinity & heated pools</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('facilities')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="sparkles" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{facilities.length}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Hotel Facilities</Text>
-              <Text style={styles.metricSub}>Spa, concierge & services</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('takeaway')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="shopping-bag" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{takeaway.length + homeDelivery.length}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Takeaway & Delivery</Text>
-              <Text style={styles.metricSub}>Express partners & delivery</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('places_manager')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="compass" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{nearbyCount}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Curated Nearby Places</Text>
-              <Text style={styles.metricSub}>Attractions, transit & shopping</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('hotels')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="building-2" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{hotels.length}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Registered Hotels</Text>
-              <Text style={styles.metricSub}>{approvedHotelsCount} Approved • {pendingHotelsCount} Pending</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.metricCard}
-              onPress={() => setActiveTab('payments')}
-              activeOpacity={0.8}
-            >
-              <View style={styles.metricCardHeader}>
-                <LucideIcon name="credit-card" size={18} color="#C5A46D" />
-                <Text style={styles.metricValue}>{paidHotelsCount} / {hotels.length}</Text>
-              </View>
-              <Text style={styles.metricLabel}>Hotels Settled</Text>
-              <Text style={styles.metricSub}>Active billing & payment config</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Real-Time Session Activity Feed (Only actual data!) */}
-        <View style={styles.activitySection}>
-          <View style={styles.activitySectionHeader}>
-            <View>
-              <Text style={styles.subSectionTitle}>SESSION ACTIVITY LOG</Text>
-              <Text style={styles.activitySectionSub}>
-                Real-time tracking of hotel and component modifications in this session
-              </Text>
-            </View>
-            <View style={styles.liveActivityPill}>
-              <View style={styles.livePulseDot} />
-              <Text style={styles.liveActivityText}>Live Monitoring</Text>
-            </View>
-          </View>
-
-          {recentActivity.length === 0 ? (
-            <View style={styles.activityEmptyState}>
-              <LucideIcon name="clock" size={28} color="#A5A39D" style={{ marginBottom: 8 }} />
-              <Text style={styles.activityEmptyTitle}>No Modifications in Current Session</Text>
-              <Text style={styles.activityEmptySub}>
-                All updates made to hotels, dining, wellness, or amenities will appear here in real time as they occur.
-              </Text>
-            </View>
-          ) : (
-            <View style={styles.activityList}>
-              {recentActivity.map((act) => (
-                <View key={act.id} style={styles.activityItem}>
-                  <View style={styles.activityTimeCol}>
-                    <Text style={styles.activityTimeText}>{act.time}</Text>
+            <View style={styles.ovOpsList}>
+              {operationalRows.map((row, idx) => (
+                <TouchableOpacity
+                  key={row.key}
+                  style={[
+                    styles.ovOpsRow,
+                    idx === operationalRows.length - 1 && styles.ovListRowLast,
+                  ]}
+                  onPress={() => setActiveTab(row.tab)}
+                  activeOpacity={0.8}
+                >
+                  <View style={styles.ovOpsIconWrap}>
+                    <LucideIcon name={row.icon} size={16} color="#C5A46D" />
                   </View>
-                  <View style={styles.activityTypeBadge}>
-                    <Text style={styles.activityTypeText}>{(act.type || 'INFO').toUpperCase()}</Text>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.ovOpsTitle} numberOfLines={1}>
+                      {row.title}
+                    </Text>
+                    <Text style={styles.ovOpsDetail} numberOfLines={1}>
+                      {row.detail}
+                    </Text>
                   </View>
-                  <Text style={styles.activityDescText} numberOfLines={2}>
-                    {act.description}
-                  </Text>
-                </View>
+                  <View style={styles.ovOpsRight}>
+                    <View
+                      style={[
+                        styles.ovOpsStatusBadge,
+                        row.isReady ? styles.ovOpsStatusReady : styles.ovOpsStatusNeutral,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.ovOpsStatusText,
+                          row.isReady ? styles.ovTextOk : styles.ovTextMuted,
+                        ]}
+                      >
+                        {row.statusLabel}
+                      </Text>
+                    </View>
+                    <LucideIcon name="chevron-right" size={14} color="#73716B" />
+                  </View>
+                </TouchableOpacity>
               ))}
             </View>
-          )}
-        </View>
+          </View>
 
-        {/* Quick Management Shortcuts */}
-        <View style={{ marginTop: 8 }}>
-          <Text style={styles.subSectionTitle}>Quick Management Shortcuts</Text>
-          <View style={styles.shortcutsRow}>
-            <TouchableOpacity
-              style={styles.shortcutCard}
-              onPress={() => handleOpenCreateModal('restaurants')}
-              activeOpacity={0.8}
-            >
-              <LucideIcon name="utensils" size={20} color="#C5A46D" style={{ marginBottom: 6 }} />
-              <Text style={styles.shortcutTitle}>Add New Restaurant / Amenity</Text>
-              <Text style={styles.shortcutDesc}>
-                Create dining options, fitness centers, or hotel amenities for this property
-              </Text>
-            </TouchableOpacity>
+          {/* Right Column: Quick Management Shortcuts + Compact Session Activity */}
+          <View style={[styles.ovRightStack, isTwoColLower && styles.ovRightStackDesktop]}>
+            {/* Quick Management Shortcuts */}
+            <View style={styles.ovPanel}>
+              <View style={styles.ovPanelHeader}>
+                <View>
+                  <Text style={styles.ovPanelTitle}>Quick Management</Text>
+                  <Text style={styles.ovPanelSub}>Direct workspace shortcuts</Text>
+                </View>
+              </View>
 
-            <TouchableOpacity
-              style={styles.shortcutCard}
-              onPress={() => setActiveTab('hotels')}
-              activeOpacity={0.8}
-            >
-              <LucideIcon name="building-2" size={20} color="#C5A46D" style={{ marginBottom: 6 }} />
-              <Text style={styles.shortcutTitle}>Hotels Directory</Text>
-              <Text style={styles.shortcutDesc}>
-                Browse, search, edit, and switch between registered hotel properties
-              </Text>
-            </TouchableOpacity>
+              <View style={styles.ovQuickList}>
+                {quickActions.map((qa, idx) => (
+                  <TouchableOpacity
+                    key={qa.key}
+                    style={[
+                      styles.ovQuickRow,
+                      idx === quickActions.length - 1 && styles.ovListRowLast,
+                    ]}
+                    onPress={qa.onPress}
+                    activeOpacity={0.8}
+                  >
+                    <View style={styles.ovQuickIconBox}>
+                      <LucideIcon name={qa.icon} size={15} color="#C5A46D" />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.ovQuickTitle} numberOfLines={1}>
+                        {qa.title}
+                      </Text>
+                      <Text style={styles.ovQuickSub} numberOfLines={1}>
+                        {qa.sub}
+                      </Text>
+                    </View>
+                    <LucideIcon name="chevron-right" size={14} color="#73716B" />
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
 
-            <TouchableOpacity
-              style={styles.shortcutCard}
-              onPress={() => setActiveTab('places_manager')}
-              activeOpacity={0.8}
-            >
-              <LucideIcon name="compass" size={20} color="#C5A46D" style={{ marginBottom: 6 }} />
-              <Text style={styles.shortcutTitle}>Nearby Places & Categories</Text>
-              <Text style={styles.shortcutDesc}>
-                Curate attractions, shopping, transit, and medical gateways with GPS directions
-              </Text>
-            </TouchableOpacity>
+            {/* Session Activity (Compact when empty, clean timeline when populated) */}
+            <View style={styles.ovPanel}>
+              <View style={styles.ovActivityHeader}>
+                <Text style={styles.ovPanelTitle}>Session Activity</Text>
+                <View style={styles.liveActivityPill}>
+                  <View style={styles.livePulseDot} />
+                  <Text style={styles.liveActivityText}>Live</Text>
+                </View>
+              </View>
 
-            <TouchableOpacity
-              style={styles.shortcutCard}
-              onPress={() => setActiveTab('payments')}
-              activeOpacity={0.8}
-            >
-              <LucideIcon name="credit-card" size={20} color="#C5A46D" style={{ marginBottom: 6 }} />
-              <Text style={styles.shortcutTitle}>Hotel Payment Methods</Text>
-              <Text style={styles.shortcutDesc}>
-                Configure UPI, Cards, Net Banking, and Cash individually per hotel
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              style={styles.shortcutCard}
-              onPress={() => setActiveTab('availability')}
-              activeOpacity={0.8}
-            >
-              <LucideIcon name="calendar" size={20} color="#C5A46D" style={{ marginBottom: 6 }} />
-              <Text style={styles.shortcutTitle}>1-Click Availability Matrix</Text>
-              <Text style={styles.shortcutDesc}>
-                Instantly toggle operational status for hotels, dining, and gyms
-              </Text>
-            </TouchableOpacity>
+              {recentActivity.length === 0 ? (
+                <View style={styles.ovActivityEmptyCompact}>
+                  <LucideIcon name="clock" size={16} color="#807E78" />
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.ovActivityEmptyTitle}>No changes in this session</Text>
+                    <Text style={styles.ovActivityEmptySub}>
+                      Updates to hotels, amenities, and status appear here as they occur.
+                    </Text>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.activityList}>
+                  {recentActivity.slice(0, 6).map((act) => (
+                    <View key={act.id} style={styles.activityItem}>
+                      <View style={styles.activityTimeCol}>
+                        <Text style={styles.activityTimeText}>{act.time}</Text>
+                      </View>
+                      <View style={styles.activityTypeBadge}>
+                        <Text style={styles.activityTypeText}>
+                          {(act.type || 'INFO').toUpperCase()}
+                        </Text>
+                      </View>
+                      <Text style={styles.activityDescText} numberOfLines={2}>
+                        {act.description}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              )}
+            </View>
           </View>
         </View>
       </View>
@@ -2688,7 +3418,7 @@ export default function AdminDashboardScreen({
   };
 
   // ===========================================================================
-  // RENDER TAB: HOTELS (CRUD - VERTICAL LIST WITH PAYMENT STATUS & SEARCH)
+  // RENDER TAB: HOTELS DIRECTORY (CRUD - PROPERTY CARDS, SEARCH, FILTERS)
   // ===========================================================================
   const renderHotelsTab = () => {
     const query = hotelsDirectorySearch.trim().toLowerCase();
@@ -2714,9 +3444,9 @@ export default function AdminDashboardScreen({
       <View style={styles.tabContentContainer}>
         {/* Section Header */}
         <View style={styles.sectionHeaderRow}>
-          <View>
+          <View style={{ flex: 1, minWidth: 240 }}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <Text style={styles.sectionTitle}>HOTELS DIRECTORY ({hotels.length})</Text>
+              <Text style={styles.sectionTitle}>Hotels Directory ({hotels.length})</Text>
               <View style={styles.directoryCountPills}>
                 <View style={styles.countPillApproved}>
                   <Text style={styles.countPillApprovedText}>{approvedCount} Approved</Text>
@@ -2732,27 +3462,26 @@ export default function AdminDashboardScreen({
               </View>
             </View>
             <Text style={styles.sectionSub}>
-              Multi-Hotel Directory • Live Approvals, GPS Coordinates, Rates & Integrated Payment Management
+              Register, search, edit, and switch properties with verified GPS coordinates and billing configuration
             </Text>
           </View>
 
           <View style={styles.headerButtonsRow}>
-            {authService.isSuperAdmin() && (
-              <TouchableOpacity
-                style={styles.createItemBtn}
-                onPress={() => handleOpenCreateModal('hotels')}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.createItemBtnText}>+ Add New Hotel</Text>
-              </TouchableOpacity>
-            )}
+            <TouchableOpacity
+              style={styles.hdPrimaryAddBtn}
+              onPress={() => handleOpenCreateModal('hotels')}
+              activeOpacity={0.85}
+            >
+              <LucideIcon name="plus" size={14} color="#101114" />
+              <Text style={styles.hdPrimaryAddBtnText}>Add New Hotel</Text>
+            </TouchableOpacity>
             <TouchableOpacity
               style={styles.addBtn}
               onPress={() => loadAllAdminData()}
               activeOpacity={0.8}
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <LucideIcon name="refresh-cw" size={13} color="#F2EFE8" />
+                <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
                 <Text style={styles.addBtnText}>Refresh</Text>
               </View>
             </TouchableOpacity>
@@ -2762,13 +3491,13 @@ export default function AdminDashboardScreen({
         {/* Directory Search & Status Filter Bar */}
         <View style={styles.directoryControlsBar}>
           <View style={styles.directorySearchInputWrap}>
-            <Text style={styles.searchIconText}>⌕</Text>
+            <LucideIcon name="search" size={14} color="#A5A39D" />
             <TextInput
               style={styles.directorySearchInput}
               value={hotelsDirectorySearch}
               onChangeText={setHotelsDirectorySearch}
-              placeholder="Search hotels by name, city, location, or hotel ID..."
-              placeholderTextColor="#807E78"
+              placeholder="Filter registered hotels by name, city, address, or ID..."
+              placeholderTextColor="#73716B"
               autoCapitalize="none"
             />
             {hotelsDirectorySearch.length > 0 && (
@@ -2814,31 +3543,51 @@ export default function AdminDashboardScreen({
 
         {/* Vertical Hotels List */}
         <View style={styles.verticalHotelsContainer}>
-          {filteredHotels.length === 0 ? (
+          {isLoading && hotels.length === 0 ? (
+            <View style={styles.directoryEmptyStateCard}>
+              <ActivityIndicator size="small" color="#C5A46D" style={{ marginBottom: 8 }} />
+              <Text style={styles.directoryEmptyTitle}>Loading Registered Properties...</Text>
+              <Text style={styles.directoryEmptySub}>
+                Fetching hotel properties and billing status from MongoDB.
+              </Text>
+            </View>
+          ) : filteredHotels.length === 0 ? (
             <View style={styles.directoryEmptyStateCard}>
               <LucideIcon name="building-2" size={32} color="#A5A39D" style={{ marginBottom: 8 }} />
               <Text style={styles.directoryEmptyTitle}>
                 {hotels.length === 0
-                  ? 'No Hotels Registered in Database'
+                  ? 'No Hotels Registered Yet'
                   : `No hotels match "${hotelsDirectorySearch || hotelStatusFilter}"`}
               </Text>
               <Text style={styles.directoryEmptySub}>
                 {hotels.length === 0
-                  ? 'Use "+ Add New Hotel" or hotel discovery to register the first property.'
-                  : 'Try searching by city or partial hotel name, or reset your filters.'}
+                  ? 'Click "Add New Hotel" to search real-world properties or register your first hotel manually.'
+                  : 'Try searching by city, hotel name, or property ID, or clear your current filters.'}
               </Text>
-              {(hotelsDirectorySearch || hotelStatusFilter !== 'all') && (
-                <TouchableOpacity
-                  style={styles.resetFiltersBtn}
-                  onPress={() => {
-                    setHotelsDirectorySearch('');
-                    setHotelStatusFilter('all');
-                  }}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.resetFiltersBtnText}>Reset Search & Filters</Text>
-                </TouchableOpacity>
-              )}
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 10, flexWrap: 'wrap', justifyContent: 'center' }}>
+                {hotels.length === 0 && (
+                  <TouchableOpacity
+                    style={styles.hdPrimaryAddBtn}
+                    onPress={() => handleOpenCreateModal('hotels')}
+                    activeOpacity={0.85}
+                  >
+                    <LucideIcon name="plus" size={14} color="#101114" />
+                    <Text style={styles.hdPrimaryAddBtnText}>Add New Hotel</Text>
+                  </TouchableOpacity>
+                )}
+                {(hotelsDirectorySearch || hotelStatusFilter !== 'all') && (
+                  <TouchableOpacity
+                    style={styles.resetFiltersBtn}
+                    onPress={() => {
+                      setHotelsDirectorySearch('');
+                      setHotelStatusFilter('all');
+                    }}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.resetFiltersBtnText}>Reset Search & Filters</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
           ) : (
             filteredHotels.map((h) => {
@@ -2848,6 +3597,8 @@ export default function AdminDashboardScreen({
                 (currentActiveHotel?.hotelPropertyId && currentActiveHotel?.hotelPropertyId === (h.hotelPropertyId || h.id)) ||
                 (currentActiveHotel?.id && currentActiveHotel?.id === h.id);
               const hotelStatus = (h.status || 'pending').toLowerCase();
+              const thumbUrl = h.imageLink || (Array.isArray(h.images) && h.images[0]) || null;
+              const hasCoords = h.latitude != null && h.longitude != null;
 
               return (
                 <View
@@ -2860,15 +3611,13 @@ export default function AdminDashboardScreen({
                   {/* Top Header Row with Thumbnail, Title & Badges */}
                   <View style={styles.verticalHotelHeaderRow}>
                     <View style={styles.hotelThumbWrap}>
-                      <Image
-                        source={{
-                          uri:
-                            h.imageLink ||
-                            (h.images && h.images[0]) ||
-                            'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=600&q=80',
-                        }}
-                        style={styles.verticalHotelThumb}
-                      />
+                      {thumbUrl ? (
+                        <Image source={{ uri: thumbUrl }} style={styles.verticalHotelThumb} />
+                      ) : (
+                        <View style={[styles.verticalHotelThumb, styles.hdThumbPlaceholder]}>
+                          <LucideIcon name="hotel" size={26} color="#C5A46D" />
+                        </View>
+                      )}
                     </View>
 
                     <View style={styles.verticalHotelMainInfo}>
@@ -2894,28 +3643,56 @@ export default function AdminDashboardScreen({
                             ]}
                           >
                             <Text style={styles.hotelStatusBadgeText}>
-                              hotelStatus.toUpperCase()
+                              {hotelStatus.toUpperCase()}
                             </Text>
                           </View>
                         </View>
-                        <Text style={styles.verticalHotelPrice}>
-                          {h.pricePerNight || '₹24,500'}
-                          <Text style={{ fontSize: 11, color: '#A5A39D' }}> / night</Text>
-                        </Text>
+                        {h.pricePerNight ? (
+                          <Text style={styles.verticalHotelPrice}>
+                            {h.pricePerNight}
+                            {!String(h.pricePerNight).toLowerCase().includes('night') ? (
+                              <Text style={{ fontSize: 11, color: '#A5A39D' }}> / night</Text>
+                            ) : null}
+                          </Text>
+                        ) : null}
                       </View>
 
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4, flexWrap: 'wrap' }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' }}>
                         <LucideIcon name="map-pin" size={12} color="#A5A39D" />
-                        <Text style={styles.verticalHotelLocation}>{h.location || h.city || h.address}</Text>
-                        <Text style={{ color: '#2A2B31' }}>•</Text>
-                        <LucideIcon name="star" size={12} color="#C5A46D" />
-                        <Text style={styles.verticalHotelLocation}>{h.rating || 4.9}</Text>
-                        <Text style={{ color: '#2A2B31' }}>•</Text>
+                        <Text style={styles.verticalHotelLocation}>
+                          {h.address || h.location || h.city || 'Address unconfigured'}
+                        </Text>
+                        <Text style={{ color: '#36373E' }}>•</Text>
+                        <Text style={[styles.verticalHotelLocation, { color: hasCoords ? '#4E9F76' : '#A5A39D' }]}>
+                          {hasCoords
+                            ? `GPS: ${Number(h.latitude).toFixed(4)}, ${Number(h.longitude).toFixed(4)}`
+                            : 'GPS Unset'}
+                        </Text>
+                        {h.rating ? (
+                          <>
+                            <Text style={{ color: '#36373E' }}>•</Text>
+                            <LucideIcon name="star" size={12} color="#C5A46D" />
+                            <Text style={styles.verticalHotelLocation}>{h.rating}</Text>
+                          </>
+                        ) : null}
+                        {h.contactNumber ? (
+                          <>
+                            <Text style={{ color: '#36373E' }}>•</Text>
+                            <LucideIcon name="phone" size={11} color="#A5A39D" />
+                            <Text style={styles.verticalHotelLocation}>{h.contactNumber}</Text>
+                          </>
+                        ) : null}
+                        <Text style={{ color: '#36373E' }}>•</Text>
                         <Text style={styles.verticalHotelLocation}>ID: {h.hotelPropertyId || h.id}</Text>
                       </View>
-                      {h.description ? (
+                      {h.subtitle && h.subtitle !== h.address ? (
                         <Text style={styles.verticalHotelDesc} numberOfLines={2}>
-                          {h.description}
+                          {h.subtitle}
+                        </Text>
+                      ) : null}
+                      {hotelStatus === 'rejected' && h.rejectionReason ? (
+                        <Text style={{ color: '#D9534F', fontSize: 12, marginTop: 2 }}>
+                          Rejection reason: {h.rejectionReason}
                         </Text>
                       ) : null}
                     </View>
@@ -2937,12 +3714,12 @@ export default function AdminDashboardScreen({
                             isPaid ? styles.paymentTextPaid : styles.paymentTextUnpaid,
                           ]}
                         >
-                          {isPaid ? 'PAYMENT STATUS: COMPLETED (PAID)' : 'PAYMENT STATUS: NOT MADE / PENDING'}
+                          {isPaid ? 'PAYMENT STATUS: COMPLETED (PAID)' : 'PAYMENT STATUS: PENDING'}
                         </Text>
                         <Text style={styles.paymentStatusSub}>
                           {isPaid
-                            ? `Payment verified for billing cycle • Default Method: ${(h.paymentMethods && h.paymentMethods[0]) || 'UPI / Card'}`
-                            : 'Action required: Hotel subscription / vendor payment is currently pending'}
+                            ? `Verified for billing cycle • Methods configured: ${(h.paymentMethods || []).length}`
+                            : 'Hotel subscription / vendor settlement is currently pending'}
                         </Text>
                       </View>
                     </View>
@@ -2959,7 +3736,7 @@ export default function AdminDashboardScreen({
                     </TouchableOpacity>
                   </View>
 
-                  {/* Accepted Payment Methods Row */}
+                  {/* Accepted Payment Methods Row & Controls */}
                   <View style={styles.verticalHotelFooterRow}>
                     <View style={styles.hotelPmRow}>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
@@ -2967,7 +3744,7 @@ export default function AdminDashboardScreen({
                         <Text style={styles.hotelPmLabel}>Accepted Methods:</Text>
                       </View>
                       <View style={styles.hotelPmChips}>
-                        {(h.paymentMethods || ['UPI', 'Credit Card', 'Cash']).map((pm, idx) => (
+                        {(h.paymentMethods || []).map((pm, idx) => (
                           <View key={`hpm-${idx}`} style={styles.hotelPmChip}>
                             <Text style={styles.hotelPmChipText}>{pm}</Text>
                           </View>
@@ -3023,8 +3800,8 @@ export default function AdminDashboardScreen({
                       >
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                           <LucideIcon name={isActiveHotel ? "check" : "arrow-left-right"} size={13} color={isActiveHotel ? "#101114" : "#C5A46D"} />
-                          <Text style={styles.activateHotelDirectBtnText}>
-                            {isActiveHotel ? 'Currently Active Context' : 'Switch Active Context'}
+                          <Text style={[styles.activateHotelDirectBtnText, isActiveHotel && { color: '#101114' }]}>
+                            {isActiveHotel ? 'Active Property' : 'Set Active'}
                           </Text>
                         </View>
                       </TouchableOpacity>
@@ -3039,7 +3816,7 @@ export default function AdminDashboardScreen({
                       >
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                           <LucideIcon name="credit-card" size={12} color="#A5A39D" />
-                          <Text style={styles.configPmBtnText}>Payment Config</Text>
+                          <Text style={styles.configPmBtnText}>Payments</Text>
                         </View>
                       </TouchableOpacity>
                     </View>
@@ -3129,7 +3906,7 @@ export default function AdminDashboardScreen({
         {/* Live Search & Filter Controls Bar */}
         <View style={styles.componentControlsBar}>
           <View style={styles.componentSearchInputWrap}>
-            <Text style={styles.searchIconText}>⌕</Text>
+            <LucideIcon name="search" size={14} color="#A5A39D" />
             <TextInput
               style={styles.componentSearchInput}
               value={componentSearchQuery}
@@ -3295,17 +4072,23 @@ export default function AdminDashboardScreen({
     renderComponentSection({
       categoryKey: 'restaurants',
       title: 'Restaurants & Fine Dining',
-      icon: '',
+      icon: 'utensils',
       subtitle: 'Manage dining partners, menus, takeaway, delivery flags, and operational availability',
       items: restaurants,
       addLabel: 'Add New Restaurant',
-      formatSubtitle: (r) => `${r.cuisine || 'Continental'} • ${r.location || 'Hotel Ground Floor'} • ★ ${r.rating || 4.8}`,
-      formatPriceOrRate: (r) => r.priceRange || r.price || '₹₹₹₹',
+      formatSubtitle: (r) => {
+        const parts = [];
+        if (r.cuisine) parts.push(r.cuisine);
+        if (r.location || r.address) parts.push(r.location || r.address);
+        if (r.rating) parts.push(`Rating ${r.rating}`);
+        return parts.join(' • ') || 'Hotel Dining';
+      },
+      formatPriceOrRate: (r) => r.priceRange || r.price || '',
       renderBadges: (r) => (
         <View style={styles.badgeRow}>
-          <Text style={styles.tagBadge}>Takeaway: {r.takeaway ? '✓ YES' : '✗ NO'}</Text>
-          <Text style={styles.tagBadge}>Delivery: {r.homeDelivery ? '✓ YES' : '✗ NO'}</Text>
-          {r.timings ? <Text style={styles.tagBadge}>⏱️ {r.timings}</Text> : null}
+          <Text style={styles.tagBadge}>Takeaway: {r.takeaway ? 'YES' : 'NO'}</Text>
+          <Text style={styles.tagBadge}>Delivery: {r.homeDelivery ? 'YES' : 'NO'}</Text>
+          {r.timings ? <Text style={styles.tagBadge}>Hours: {r.timings}</Text> : null}
         </View>
       ),
     });
@@ -3314,16 +4097,23 @@ export default function AdminDashboardScreen({
     renderComponentSection({
       categoryKey: 'gyms',
       title: 'Gyms & Wellness Centers',
-      icon: '',
+      icon: 'dumbbell',
       subtitle: 'Fitness centers, personal training, spa services, and day pass rates',
       items: gyms,
       addLabel: 'Add New Gym',
-      formatSubtitle: (g) => ` ${g.timings || '6:00 AM - 10:00 PM'} • ${g.location || 'Wellness Wing'}`,
-      formatPriceOrRate: (g) => `${g.passPrice || '₹1,500'}/day`,
+      formatSubtitle: (g) => {
+        const parts = [];
+        if (g.timings) parts.push(g.timings);
+        if (g.location || g.address) parts.push(g.location || g.address);
+        return parts.join(' • ') || 'Hotel Wellness';
+      },
+      formatPriceOrRate: (g) => g.passPrice ? `${g.passPrice}/day` : (g.price || ''),
       renderBadges: (g) => (
-        <Text style={styles.facilitiesText}>
-          Facilities: {(Array.isArray(g.facilities) ? g.facilities.join(' • ') : g.facilities) || 'Full Gym, Sauna, Steam Room'}
-        </Text>
+        g.facilities ? (
+          <Text style={styles.facilitiesText}>
+            Facilities: {Array.isArray(g.facilities) ? g.facilities.join(' • ') : g.facilities}
+          </Text>
+        ) : null
       ),
     });
 
@@ -3331,16 +4121,24 @@ export default function AdminDashboardScreen({
     renderComponentSection({
       categoryKey: 'pools',
       title: 'Swimming Pools',
-      icon: '',
+      icon: 'waves',
       subtitle: 'Infinity pools, heated wellness water, and poolside cabanas',
       items: pools,
       addLabel: 'Add Swimming Pool',
-      formatSubtitle: (p) => ` ${p.timings || p.timing || '6:00 AM - 9:00 PM'} • ${p.location || 'Hotel Courtyard'} • ★ ${p.rating || 4.9}`,
-      formatPriceOrRate: (p) => p.price || 'Resident Access',
+      formatSubtitle: (p) => {
+        const parts = [];
+        if (p.timings || p.timing) parts.push(p.timings || p.timing);
+        if (p.location || p.address) parts.push(p.location || p.address);
+        if (p.rating) parts.push(`Rating ${p.rating}`);
+        return parts.join(' • ') || 'Pool Facility';
+      },
+      formatPriceOrRate: (p) => p.price || '',
       renderBadges: (p) => (
-        <Text style={styles.facilitiesText}>
-          {p.subtitle || p.shortDescription || 'Heated infinity pool with poolside loungers'}
-        </Text>
+        p.subtitle || p.shortDescription ? (
+          <Text style={styles.facilitiesText}>
+            {p.subtitle || p.shortDescription}
+          </Text>
+        ) : null
       ),
     });
 
@@ -3348,40 +4146,57 @@ export default function AdminDashboardScreen({
     renderComponentSection({
       categoryKey: 'takeaway',
       title: 'Takeaway Partners',
-      icon: '',
+      icon: 'shopping-bag',
       subtitle: 'Express pickup times, minimum order values, and partner availability',
       items: takeaway,
       addLabel: 'Add Takeaway Partner',
-      formatSubtitle: (t) => ` Ready in ${t.takeawayTime || '15 mins'} • ${t.location || 'Hotel Lobby'}`,
-      formatPriceOrRate: (t) => t.minOrder || 'Min ₹400',
+      formatSubtitle: (t) => {
+        const parts = [];
+        if (t.takeawayTime) parts.push(`Ready in ${t.takeawayTime}`);
+        if (t.location) parts.push(t.location);
+        return parts.join(' • ') || 'Takeaway Service';
+      },
+      formatPriceOrRate: (t) => t.minOrder ? `Min ${t.minOrder}` : (t.price || ''),
     });
 
   const renderDeliveryTab = () =>
     renderComponentSection({
       categoryKey: 'delivery',
       title: 'Home Delivery Services',
-      icon: '',
+      icon: 'truck',
       subtitle: 'Room delivery radius, delivery fees, minimum orders, and status',
       items: homeDelivery,
       addLabel: 'Add Delivery Service',
-      formatSubtitle: (d) => ` Radius: ${d.deliveryRadius || '5 km'} • Fee: ${d.deliveryFee || 'Free'}`,
-      formatPriceOrRate: (d) => d.minOrder || 'Min ₹500',
+      formatSubtitle: (d) => {
+        const parts = [];
+        if (d.deliveryRadius) parts.push(`Radius: ${d.deliveryRadius}`);
+        if (d.deliveryFee) parts.push(`Fee: ${d.deliveryFee}`);
+        return parts.join(' • ') || 'Delivery Service';
+      },
+      formatPriceOrRate: (d) => d.minOrder ? `Min ${d.minOrder}` : (d.price || ''),
     });
 
   const renderFacilitiesTab = () =>
     renderComponentSection({
       categoryKey: 'facilities',
       title: 'Hotel Facilities & Services',
-      icon: '',
+      icon: 'sparkles',
       subtitle: 'Concierge, executive lounges, spa treatments, valet & premium guest amenities',
       items: facilities,
       addLabel: 'Add Hotel Facility',
-      formatSubtitle: (f) => ` ${f.timings || '24/7 Available'} • ${f.location || 'Main Lobby'}`,
-      formatPriceOrRate: (f) => f.category || 'Guest Service',
+      formatSubtitle: (f) => {
+        const parts = [];
+        if (f.timings) parts.push(f.timings);
+        if (f.location) parts.push(f.location);
+        return parts.join(' • ') || 'Hotel Service';
+      },
+      formatPriceOrRate: (f) => f.price || f.category || '',
       renderBadges: (f) => (
-        <Text style={styles.facilitiesText}>
-          {f.description || f.subtitle || 'Complimentary premium guest amenity'}
-        </Text>
+        f.description || f.subtitle ? (
+          <Text style={styles.facilitiesText}>
+            {f.description || f.subtitle}
+          </Text>
+        ) : null
       ),
     });
 
@@ -3391,7 +4206,10 @@ export default function AdminDashboardScreen({
     <View style={styles.tabContentContainer}>
       <View style={styles.sectionHeaderRow}>
         <View>
-          <Text style={styles.sectionTitle}> HOTEL PAYMENT METHODS & STATUS MANAGER</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <LucideIcon name="credit-card" size={18} color="#C5A46D" />
+            <Text style={styles.sectionTitle}>HOTEL PAYMENT METHODS & STATUS MANAGER</Text>
+          </View>
           <Text style={styles.sectionSub}>
             Vertical configuration: select a hotel to manage accepted payment methods and account settlement status.
           </Text>
@@ -3404,7 +4222,10 @@ export default function AdminDashboardScreen({
         {/* TOP: HORIZONTAL HOTEL SELECTOR TABS */}
         <View style={styles.pmHotelsCol}>
           <View style={styles.pmColHeaderRow}>
-            <Text style={styles.pmColHeaderTitle}> SELECT HOTEL TO CONFIGURE ({hotels.length} PROPERTIES)</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <LucideIcon name="building-2" size={14} color="#C5A46D" />
+              <Text style={styles.pmColHeaderTitle}>SELECT HOTEL TO CONFIGURE ({hotels.length} PROPERTIES)</Text>
+            </View>
             <Text style={styles.pmColHeaderSub}>Click any hotel below to configure accepted payment methods & account status</Text>
           </View>
 
@@ -3443,14 +4264,24 @@ export default function AdminDashboardScreen({
                       {h.location}
                     </Text>
                     <View style={styles.pmHotelBadges}>
-                      <Text
-                        style={[
-                          styles.pmPayStatusBadge,
-                          isPaid ? styles.pmPayStatusPaid : styles.pmPayStatusPending,
-                        ]}
-                      >
-                        {isPaid ? ' Paid' : ' Pending'}
-                      </Text>
+                      <View style={[
+                        styles.pmPayStatusBadge,
+                        isPaid ? styles.pmPayStatusPaid : styles.pmPayStatusPending,
+                        { flexDirection: 'row', alignItems: 'center', gap: 4 }
+                      ]}>
+                        <LucideIcon
+                          name={isPaid ? "check-circle" : "clock"}
+                          size={10}
+                          color={isPaid ? "#4E9F76" : "#D9534F"}
+                        />
+                        <Text style={{
+                          color: isPaid ? "#4E9F76" : "#D9534F",
+                          fontSize: 9,
+                          fontWeight: '700',
+                        }}>
+                          {isPaid ? 'Paid' : 'Pending'}
+                        </Text>
+                      </View>
                       <Text style={styles.pmMethodCountBadge}>
                         {methodCount} Methods
                       </Text>
@@ -3476,9 +4307,11 @@ export default function AdminDashboardScreen({
                 <Text style={styles.pmSelectedHotelTitle}>
                   {selectedHotelForPayments?.title}
                 </Text>
-                <Text style={styles.pmSelectedHotelPrice}>
-                  {selectedHotelForPayments?.pricePerNight || '₹8,500 / night'}
-                </Text>
+                {selectedHotelForPayments?.pricePerNight ? (
+                  <Text style={styles.pmSelectedHotelPrice}>
+                    {selectedHotelForPayments.pricePerNight}
+                  </Text>
+                ) : null}
               </View>
               <Text style={styles.pmSelectedHotelAddress}>
                 {selectedHotelForPayments?.location}
@@ -3496,11 +4329,18 @@ export default function AdminDashboardScreen({
                   onPress={() => handleToggleHotelPayment(selectedHotelForPayments)}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.pmAccountStatusText}>
-                    {(selectedHotelForPayments?.paymentStatus || '').toLowerCase() === 'paid'
-                      ? ' Account Payment: COMPLETED (PAID) — Click to Mark as Not Made ↺'
-                      : ' Account Payment: NOT MADE / PENDING — Click to Mark as Paid ✓'}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <LucideIcon
+                      name={(selectedHotelForPayments?.paymentStatus || '').toLowerCase() === 'paid' ? "check-circle" : "alert-triangle"}
+                      size={14}
+                      color={(selectedHotelForPayments?.paymentStatus || '').toLowerCase() === 'paid' ? "#4E9F76" : "#D49A3D"}
+                    />
+                    <Text style={styles.pmAccountStatusText}>
+                      {(selectedHotelForPayments?.paymentStatus || '').toLowerCase() === 'paid'
+                        ? 'Account Payment: COMPLETED (PAID) — Click to Mark as Not Made'
+                        : 'Account Payment: NOT MADE / PENDING — Click to Mark as Paid'}
+                    </Text>
+                  </View>
                 </TouchableOpacity>
               </View>
             </View>
@@ -3544,7 +4384,7 @@ export default function AdminDashboardScreen({
                       isChecked && styles.vpmIconWrapChecked,
                     ]}
                   >
-                    <Text style={styles.vpmIconText}>{pm.icon}</Text>
+                    <LucideIcon name={pm.icon || "credit-card"} size={18} color={isChecked ? "#C5A46D" : "#A5A39D"} />
                   </View>
 
                   {/* Center: Title + Subtitle + Tag */}
@@ -3579,16 +4419,23 @@ export default function AdminDashboardScreen({
                         : styles.vpmToggleBtnInactive,
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.vpmToggleText,
-                        isChecked
-                          ? styles.vpmToggleTextActive
-                          : styles.vpmToggleTextInactive,
-                      ]}
-                    >
-                      {isChecked ? '✓ ACCEPTED' : '+ ENABLE'}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <LucideIcon
+                        name={isChecked ? "check" : "plus"}
+                        size={11}
+                        color={isChecked ? "#4E9F76" : "#A5A39D"}
+                      />
+                      <Text
+                        style={[
+                          styles.vpmToggleText,
+                          isChecked
+                            ? styles.vpmToggleTextActive
+                            : styles.vpmToggleTextInactive,
+                        ]}
+                      >
+                        {isChecked ? 'ACCEPTED' : 'ENABLE'}
+                      </Text>
+                    </View>
                   </View>
                 </TouchableOpacity>
               );
@@ -3646,30 +4493,39 @@ export default function AdminDashboardScreen({
     <View style={styles.tabContentContainer}>
       <View style={styles.sectionHeaderRow}>
         <View>
-          <Text style={styles.sectionTitle}> 1-CLICK AVAILABILITY MATRIX</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <LucideIcon name="calendar" size={18} color="#C5A46D" />
+            <Text style={styles.sectionTitle}>1-CLICK AVAILABILITY MATRIX</Text>
+          </View>
           <Text style={styles.sectionSub}>
-            Direct operational control: click any badge to toggle between 'Available' and 'Not Available'
+            Direct operational control: click any badge to toggle between Available and Not Available
           </Text>
         </View>
       </View>
 
       {/* Hotels Group */}
-      <Text style={styles.matrixGroupTitle}> Hotels ({hotels.length})</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 12 }}>
+        <LucideIcon name="building-2" size={16} color="#C5A46D" />
+        <Text style={styles.matrixGroupTitle}>Hotels ({hotels.length})</Text>
+      </View>
       <View style={styles.matrixGrid}>
         {hotels.map((h) => {
           const isAvail = h.availability === 'Available' || !h.availability;
           return (
             <View key={h.id} style={styles.matrixCard}>
               <Text style={styles.matrixCardTitle} numberOfLines={1}>{h.title || h.name}</Text>
-              <Text style={styles.matrixCardSub}>{h.pricePerNight || '₹24,500'}</Text>
+              <Text style={styles.matrixCardSub}>{h.pricePerNight || h.city || h.location || 'Property'}</Text>
               <TouchableOpacity
                 style={[styles.matrixBadge, isAvail ? styles.availGreenBtn : styles.availRedBtn]}
                 onPress={() => handleToggleAvailability('hotels', h)}
                 activeOpacity={0.8}
               >
-                <Text style={styles.matrixBadgeText}>
-                  {isAvail ? ' Available' : ' Not Available'}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <LucideIcon name={isAvail ? "check-circle" : "x-circle"} size={12} color={isAvail ? "#4E9F76" : "#D9534F"} />
+                  <Text style={styles.matrixBadgeText}>
+                    {isAvail ? 'Available' : 'Not Available'}
+                  </Text>
+                </View>
               </TouchableOpacity>
             </View>
           );
@@ -3677,7 +4533,10 @@ export default function AdminDashboardScreen({
       </View>
 
       {/* Restaurants Group */}
-      <Text style={styles.matrixGroupTitle}> Restaurants ({restaurants.length})</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 16 }}>
+        <LucideIcon name="utensils" size={16} color="#C5A46D" />
+        <Text style={styles.matrixGroupTitle}>Restaurants ({restaurants.length})</Text>
+      </View>
       <View style={styles.matrixGrid}>
         {restaurants.map((r) => {
           const isAvail = r.availability === 'Available' || !r.availability;
@@ -3690,9 +4549,12 @@ export default function AdminDashboardScreen({
                 onPress={() => handleToggleAvailability('restaurants', r)}
                 activeOpacity={0.8}
               >
-                <Text style={styles.matrixBadgeText}>
-                  {isAvail ? ' Available' : ' Not Available'}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <LucideIcon name={isAvail ? "check-circle" : "x-circle"} size={12} color={isAvail ? "#4E9F76" : "#D9534F"} />
+                  <Text style={styles.matrixBadgeText}>
+                    {isAvail ? 'Available' : 'Not Available'}
+                  </Text>
+                </View>
               </TouchableOpacity>
             </View>
           );
@@ -3700,22 +4562,28 @@ export default function AdminDashboardScreen({
       </View>
 
       {/* Gyms Group */}
-      <Text style={styles.matrixGroupTitle}> Gyms ({gyms.length})</Text>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 16 }}>
+        <LucideIcon name="dumbbell" size={16} color="#C5A46D" />
+        <Text style={styles.matrixGroupTitle}>Gyms ({gyms.length})</Text>
+      </View>
       <View style={styles.matrixGrid}>
         {gyms.map((g) => {
           const isAvail = g.availability === 'Available' || !g.availability;
           return (
             <View key={g.id} style={styles.matrixCard}>
               <Text style={styles.matrixCardTitle} numberOfLines={1}>{g.title || g.name}</Text>
-              <Text style={styles.matrixCardSub}>{g.timings || '6am - 10pm'}</Text>
+              <Text style={styles.matrixCardSub}>{g.timings || g.location || 'Wellness'}</Text>
               <TouchableOpacity
                 style={[styles.matrixBadge, isAvail ? styles.availGreenBtn : styles.availRedBtn]}
                 onPress={() => handleToggleAvailability('gyms', g)}
                 activeOpacity={0.8}
               >
-                <Text style={styles.matrixBadgeText}>
-                  {isAvail ? ' Available' : ' Not Available'}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                  <LucideIcon name={isAvail ? "check-circle" : "x-circle"} size={12} color={isAvail ? "#4E9F76" : "#D9534F"} />
+                  <Text style={styles.matrixBadgeText}>
+                    {isAvail ? 'Available' : 'Not Available'}
+                  </Text>
+                </View>
               </TouchableOpacity>
             </View>
           );
@@ -3740,335 +4608,520 @@ export default function AdminDashboardScreen({
       { key: 'dining', label: 'Fine Dining', icon: 'utensils' },
     ];
 
-    const allCategories = [
-      ...STANDARD_PLACE_CATEGORIES,
-      ...((currentActiveHotel?.customCategories || []).map((c) => ({
-        key: c.key || c.id,
-        label: c.name || c.label || c.key,
-        icon: c.icon || 'sparkles',
-        isCustom: true,
-      }))),
-    ];
+    const customCategoriesMapped = (currentActiveHotel?.customCategories || []).map((c) => ({
+      key: c.key || c.id,
+      label: c.name || c.label || c.key,
+      icon: c.icon || 'sparkles',
+      isCustom: true,
+    }));
 
-    const currentCategoryPlaces = currentActiveHotel?.nearby?.[selectedPlaceCategory] || [];
-    const activeCatObj = allCategories.find((c) => c.key === selectedPlaceCategory) || allCategories[0];
+    const allCategories = [...STANDARD_PLACE_CATEGORIES, ...customCategoriesMapped];
+    const nearbyMap = currentActiveHotel?.nearby || {};
+
+    const totalPlacesCount = allCategories.reduce((sum, cat) => {
+      const list = Array.isArray(nearbyMap[cat.key]) ? nearbyMap[cat.key] : [];
+      return sum + list.length;
+    }, 0);
+
+    const isAllView = selectedPlaceCategory === 'all';
+    const activeCatObj = isAllView
+      ? { key: 'all', label: 'All Categories', icon: 'layers', isCustom: false }
+      : allCategories.find((c) => c.key === selectedPlaceCategory) || allCategories[0];
+
+    const baseCategoryPlaces = isAllView
+      ? allCategories.flatMap((cat) =>
+          (Array.isArray(nearbyMap[cat.key]) ? nearbyMap[cat.key] : []).map((place) => ({
+            ...place,
+            _catKey: cat.key,
+            _catLabel: cat.label,
+            _catIcon: cat.icon,
+          }))
+        )
+      : (Array.isArray(nearbyMap[activeCatObj.key]) ? nearbyMap[activeCatObj.key] : []).map((place) => ({
+          ...place,
+          _catKey: activeCatObj.key,
+          _catLabel: activeCatObj.label,
+          _catIcon: activeCatObj.icon,
+        }));
+
+    const searchNorm = nearbySearchQuery.trim().toLowerCase();
+    const filteredPlaces = searchNorm
+      ? baseCategoryPlaces.filter((place) => {
+          const title = String(place.title || place.name || '').toLowerCase();
+          const subtitle = String(place.subtitle || place.description || '').toLowerCase();
+          const addr = String(place.address || place.location || '').toLowerCase();
+          const idStr = String(place.id || '').toLowerCase();
+          const catStr = String(place._catLabel || place.category || '').toLowerCase();
+          return (
+            title.includes(searchNorm) ||
+            subtitle.includes(searchNorm) ||
+            addr.includes(searchNorm) ||
+            idStr.includes(searchNorm) ||
+            catStr.includes(searchNorm)
+          );
+        })
+      : baseCategoryPlaces;
+
+    const hasHotelCoords =
+      currentActiveHotel?.latitude != null &&
+      currentActiveHotel?.longitude != null &&
+      Number.isFinite(Number(currentActiveHotel.latitude)) &&
+      Number.isFinite(Number(currentActiveHotel.longitude));
 
     const handleTestDirections = (place) => {
       const directionsUrl = activeHotelService.calculateDynamicDirections(currentActiveHotel, place);
-      if (directionsUrl && Platform.OS === 'web') {
+      if (directionsUrl && Platform.OS === 'web' && typeof window !== 'undefined') {
         window.open(directionsUrl, '_blank', 'noopener,noreferrer');
       } else if (directionsUrl) {
         Linking.openURL(directionsUrl);
       } else {
-        showToast('Cannot generate directions: Hotel GPS coordinates are unset!', 'error');
+        showToast('Cannot open directions: hotel or place GPS coordinates are unavailable.', 'error');
       }
     };
 
     return (
       <View style={styles.tabContentContainer}>
-        {/* 1. Header & Live Origin Verification Bar */}
-        <View style={styles.sectionHeaderRow}>
-          <View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <LucideIcon name="compass" size={20} color="#C5A46D" />
+        {/* 1. Page Heading & Primary Actions */}
+        <View style={styles.npHeaderBar}>
+          <View style={styles.npHeaderTitleCol}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+              <View style={styles.npHeaderIconWrap}>
+                <LucideIcon name="compass" size={18} color="#C5A46D" />
+              </View>
               <Text style={styles.sectionTitle}>NEARBY PLACES & CATEGORIES</Text>
             </View>
             <Text style={styles.sectionSub}>
-              Manage attractions, shopping, transit, medical gateways and custom categories for {currentActiveHotel?.name || 'Active Hotel'}
+              Organize curated attractions, transit hubs, medical care, dining, and custom categories for guest discovery.
             </Text>
           </View>
 
-          <View style={styles.headerButtonsRow}>
+          <View style={styles.npHeaderActions}>
             <TouchableOpacity
-              style={styles.createItemBtn}
+              style={styles.npPrimaryBtn}
               onPress={() => handleOpenAddPlaceModal(selectedPlaceCategory)}
-              activeOpacity={0.8}
+              activeOpacity={0.85}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <LucideIcon name="plus" size={13} color="#101114" />
-                <Text style={styles.createItemBtnText}>Add Place to {activeCatObj.label}</Text>
-              </View>
+              <LucideIcon name="plus" size={14} color="#101114" />
+              <Text style={styles.npPrimaryBtnText}>
+                Add {isAllView ? 'Nearby Place' : `to ${activeCatObj.label}`}
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.addBtn, { borderColor: '#C5A46D' }]}
-              onPress={() => setCustomCatModalVisible(true)}
+              style={styles.npSecondaryBtn}
+              onPress={() => {
+                setCustomCatError('');
+                setCustomCatModalVisible(true);
+              }}
               activeOpacity={0.8}
             >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-                <LucideIcon name="plus" size={13} color="#C5A46D" />
-                <Text style={styles.addBtnText}>Add Custom Category</Text>
+              <LucideIcon name="plus" size={13} color="#C5A46D" />
+              <Text style={styles.npSecondaryBtnText}>New Category</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {/* 2. Active Hotel Context Bar */}
+        <View style={styles.npContextBar}>
+          <View style={styles.npContextLeft}>
+            <View style={styles.npContextIconBox}>
+              <LucideIcon name="building-2" size={17} color="#C5A46D" />
+            </View>
+            <View style={{ flex: 1, minWidth: 180 }}>
+              <View style={styles.npContextTitleRow}>
+                <Text style={styles.npContextHotelName} numberOfLines={1}>
+                  {currentActiveHotel?.name || 'No Active Hotel Configured'}
+                </Text>
+                <View style={[styles.npGpsPill, !hasHotelCoords && styles.npGpsPillWarn]}>
+                  <LucideIcon
+                    name="map-pin"
+                    size={10}
+                    color={hasHotelCoords ? '#4E9F76' : '#C5A46D'}
+                  />
+                  <Text style={[styles.npGpsPillText, !hasHotelCoords && styles.npGpsPillTextWarn]}>
+                    {hasHotelCoords
+                      ? `Origin GPS ${Number(currentActiveHotel.latitude).toFixed(4)}, ${Number(currentActiveHotel.longitude).toFixed(4)}`
+                      : 'Hotel GPS Unset'}
+                  </Text>
+                </View>
               </View>
+              <Text style={styles.npContextMeta} numberOfLines={1}>
+                {[currentActiveHotel?.city, currentActiveHotel?.address].filter(Boolean).join(' • ') || 'Select or configure a hotel property to bind directions origin'}
+                {' • '}
+                {totalPlacesCount} {totalPlacesCount === 1 ? 'listing' : 'listings'} across {allCategories.length} categories
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.npContextRight}>
+            <TouchableOpacity
+              style={styles.npContextActionBtn}
+              onPress={handlePopulatePresetPlaces}
+              disabled={isSyncingPlaces}
+              activeOpacity={0.8}
+            >
+              <LucideIcon name="refresh-cw" size={12} color="#C5A46D" />
+              <Text style={styles.npContextActionText}>
+                {isSyncingPlaces ? 'Syncing...' : 'Sync Server'}
+              </Text>
             </TouchableOpacity>
 
-            {activeCatObj.isCustom && (
+            {totalPlacesCount > 0 && (
               <TouchableOpacity
-                style={[styles.deleteItemBtn, { alignSelf: 'center', marginVertical: 0 }]}
-                onPress={() => handleDeleteCustomCategory(activeCatObj.key, activeCatObj.label)}
+                style={styles.npContextDangerBtn}
+                onPress={() =>
+                  setPlacesConfirmAction({
+                    type: 'clear_all',
+                    title: 'Clear Active View Listings?',
+                    message: `This will clear all ${totalPlacesCount} nearby listings and custom categories from ${currentActiveHotel?.name || 'the active property view'}.`,
+                    confirmLabel: 'Clear View',
+                  })
+                }
                 activeOpacity={0.8}
               >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                  <LucideIcon name="trash-2" size={12} color="#D9534F" />
-                  <Text style={styles.deleteItemBtnText}>Delete Category</Text>
-                </View>
+                <LucideIcon name="trash-2" size={12} color="#D46A6A" />
+                <Text style={styles.npContextDangerText}>Clear View</Text>
               </TouchableOpacity>
             )}
           </View>
         </View>
 
-        {/* 2. LIVE ORIGIN VERIFICATION BANNER */}
-        <View style={styles.placesOriginBanner}>
-          <View style={styles.placesOriginHeader}>
-            <Text style={styles.placesOriginIcon}></Text>
-            <View style={{ flex: 1 }}>
-              <View style={styles.placesOriginTitleRow}>
-                <Text style={styles.placesOriginTitle}>
-                  PERMANENT ORIGIN FOR ALL TURNS & DIRECTIONS:
-                </Text>
-                <View style={styles.placesOriginStatusBadge}>
-                  <Text style={styles.placesOriginStatusText}>
-                    {currentActiveHotel?.latitude && currentActiveHotel?.longitude
-                      ? ' GPS ORIGIN VERIFIED'
-                      : ' GPS COORDS NOT SET'}
-                  </Text>
-                </View>
+        {/* 3. Category Filter & Management Grid */}
+        <View style={styles.npCategoryPanel}>
+          <View style={styles.npCategoryHeaderRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Text style={styles.npCategoryLabel}>CATEGORIES</Text>
+              <View style={styles.npCategoryTotalPill}>
+                <Text style={styles.npCategoryTotalText}>{allCategories.length} Tracks</Text>
               </View>
-              <Text style={styles.placesOriginHotelName}>
-                {currentActiveHotel?.name || 'Hotel Not Configured'} ({currentActiveHotel?.city || 'Unset'})
-              </Text>
-              <Text style={styles.placesOriginCoords}>
-                Origin: Lat: {currentActiveHotel?.latitude ?? 'Not set'}, Lng: {currentActiveHotel?.longitude ?? 'Not set'} • Address: {currentActiveHotel?.address || 'Not set'}
-              </Text>
-              <Text style={styles.placesOriginFormula}>
-                Formula: origin={currentActiveHotel?.latitude || 'hotel_lat'},{currentActiveHotel?.longitude || 'hotel_lng'} -> destination=place.latitude,place.longitude
-              </Text>
             </View>
+
+            {activeCatObj.isCustom && (
+              <TouchableOpacity
+                style={styles.npDeleteCatBtn}
+                onPress={() =>
+                  setPlacesConfirmAction({
+                    type: 'custom_category',
+                    title: `Delete "${activeCatObj.label}"?`,
+                    message: `Removing this custom category will also remove ${(nearbyMap[activeCatObj.key] || []).length} place(s) under it from the active hotel view.`,
+                    confirmLabel: 'Delete Category',
+                    payload: { catKey: activeCatObj.key, catName: activeCatObj.label },
+                  })
+                }
+                activeOpacity={0.8}
+              >
+                <LucideIcon name="trash-2" size={12} color="#D46A6A" />
+                <Text style={styles.npDeleteCatBtnText}>Delete "{activeCatObj.label}"</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
-          {/* Quick Action Buttons Row */}
-          <View style={styles.placesActionPillsRow}>
+          <View style={styles.npCategoryGrid}>
             <TouchableOpacity
-              style={styles.placesPresetBtn}
-              onPress={handlePopulatePresetPlaces}
+              style={[styles.npCatChip, isAllView && styles.npCatChipActive]}
+              onPress={() => setSelectedPlaceCategory('all')}
               activeOpacity={0.8}
             >
-              <Text style={styles.placesPresetBtnText}>
-                Populate Verified Places for {currentActiveHotel?.city || 'City'}
+              <LucideIcon name="layers" size={13} color={isAllView ? '#C5A46D' : '#807E78'} />
+              <Text style={[styles.npCatChipText, isAllView && styles.npCatChipTextActive]}>
+                All Categories
               </Text>
+              <View style={[styles.npCatCount, isAllView && styles.npCatCountActive]}>
+                <Text style={[styles.npCatCountText, isAllView && styles.npCatCountTextActive]}>
+                  {totalPlacesCount}
+                </Text>
+              </View>
             </TouchableOpacity>
 
-            <TouchableOpacity
-              style={styles.placesClearBtn}
-              onPress={handleClearAllPlaces}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.placesClearBtnText}>
-                Clear All Places (Test Empty State)
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* 3. Category Filter Tabs */}
-        <View style={styles.placesCatSelectorBox}>
-          <Text style={styles.placesCatSelectorLabel}>
-            SELECT CATEGORY TO VIEW & MANAGE ({allCategories.length} CATEGORIES):
-          </Text>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.placesCatScroll}
-          >
             {allCategories.map((cat) => {
-              const count = (currentActiveHotel?.nearby?.[cat.key] || []).length;
+              const count = (Array.isArray(nearbyMap[cat.key]) ? nearbyMap[cat.key] : []).length;
               const isSelected = selectedPlaceCategory === cat.key;
               return (
                 <TouchableOpacity
                   key={cat.key}
-                  style={[
-                    styles.placesCatChip,
-                    isSelected && styles.placesCatChipActive,
-                  ]}
+                  style={[styles.npCatChip, isSelected && styles.npCatChipActive]}
                   onPress={() => setSelectedPlaceCategory(cat.key)}
                   activeOpacity={0.8}
                 >
-                  <Text style={styles.placesCatIcon}>{cat.icon}</Text>
-                  <Text
-                    style={[
-                      styles.placesCatText,
-                      isSelected && styles.placesCatTextActive,
-                    ]}
-                  >
+                  <LucideIcon
+                    name={cat.icon || 'compass'}
+                    size={13}
+                    color={isSelected ? '#C5A46D' : '#807E78'}
+                  />
+                  <Text style={[styles.npCatChipText, isSelected && styles.npCatChipTextActive]}>
                     {cat.label}
                   </Text>
-                  <View
-                    style={[
-                      styles.placesCatCountBadge,
-                      isSelected && styles.placesCatCountBadgeActive,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.placesCatCountText,
-                        isSelected && styles.placesCatCountTextActive,
-                      ]}
-                    >
+                  <View style={[styles.npCatCount, isSelected && styles.npCatCountActive]}>
+                    <Text style={[styles.npCatCountText, isSelected && styles.npCatCountTextActive]}>
                       {count}
                     </Text>
                   </View>
                 </TouchableOpacity>
               );
             })}
-          </ScrollView>
+          </View>
         </View>
 
-        {/* 4. Places Cards / Table for Selected Category */}
-        <View style={styles.placesListWrapper}>
-          <View style={styles.placesListHeaderRow}>
-            <Text style={styles.placesListHeaderTitle}>
-              {activeCatObj.icon} {activeCatObj.label.toUpperCase()} ({currentCategoryPlaces.length} LISTINGS)
-            </Text>
-            <TouchableOpacity
-              style={styles.inlineAddPlaceBtn}
-              onPress={() => handleOpenAddPlaceModal(selectedPlaceCategory)}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.inlineAddPlaceBtnText}>
-                + Add New Place
-              </Text>
-            </TouchableOpacity>
+        {/* 4. Search & Filter Toolbar */}
+        <View style={styles.npToolbar}>
+          <View style={styles.npSearchBox}>
+            <LucideIcon name="search" size={15} color="#807E78" />
+            <TextInput
+              style={styles.npSearchInput}
+              placeholder={`Search within ${activeCatObj.label.toLowerCase()} by name, address, or ID...`}
+              placeholderTextColor="#6E6C66"
+              value={nearbySearchQuery}
+              onChangeText={setNearbySearchQuery}
+            />
+            {nearbySearchQuery.length > 0 && (
+              <TouchableOpacity
+                style={styles.npSearchClearBtn}
+                onPress={() => setNearbySearchQuery('')}
+                activeOpacity={0.75}
+              >
+                <LucideIcon name="x" size={12} color="#A5A39D" />
+              </TouchableOpacity>
+            )}
           </View>
 
-          {currentCategoryPlaces.length === 0 ? (
-            <View style={styles.placesEmptyCard}>
-              <Text style={styles.placesEmptyIcon}></Text>
-              <Text style={styles.placesEmptyTitle}>
-                No {activeCatObj.label} added yet for {currentActiveHotel?.city || 'this hotel'}
-              </Text>
-              <Text style={styles.placesEmptySub}>
-                The guest website will show a clean, elegant empty state ("No items added yet") for this category.
-              </Text>
-              <View style={styles.placesEmptyActions}>
-                <TouchableOpacity
-                  style={styles.placesEmptyAddBtn}
-                  onPress={() => handleOpenAddPlaceModal(selectedPlaceCategory)}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.placesEmptyAddBtnText}>
-                    + Add First Place to {activeCatObj.label}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.placesEmptyPopulateBtn}
-                  onPress={handlePopulatePresetPlaces}
-                  activeOpacity={0.8}
-                >
-                  <Text style={styles.placesEmptyPopulateBtnText}>
-                    Load City Preset Places
-                  </Text>
-                </TouchableOpacity>
-              </View>
+          <View style={styles.npResultsMetaPill}>
+            <Text style={styles.npResultsMetaText}>
+              {filteredPlaces.length === baseCategoryPlaces.length
+                ? `${baseCategoryPlaces.length} ${baseCategoryPlaces.length === 1 ? 'listing' : 'listings'}`
+                : `${filteredPlaces.length} of ${baseCategoryPlaces.length} matching`}
+            </Text>
+          </View>
+        </View>
+
+        {/* Loading & Error Banners */}
+        {isSyncingPlaces && (
+          <View style={styles.npLoadingBanner}>
+            <ActivityIndicator size="small" color="#C5A46D" />
+            <Text style={styles.npLoadingText}>
+              Syncing nearby listings for {currentActiveHotel?.name || 'property'}...
+            </Text>
+          </View>
+        )}
+
+        {placesError ? (
+          <View style={styles.npErrorBanner}>
+            <LucideIcon name="alert-triangle" size={15} color="#D46A6A" />
+            <Text style={styles.npErrorText}>{placesError}</Text>
+            <TouchableOpacity
+              style={styles.npErrorRetryBtn}
+              onPress={handlePopulatePresetPlaces}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.npErrorRetryText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {/* 5. Nearby Places List / Compact Rows */}
+        {filteredPlaces.length === 0 ? (
+          <View style={styles.npEmptyCard}>
+            <View style={styles.npEmptyIconBox}>
+              <LucideIcon name={searchNorm ? 'search' : (activeCatObj.icon || 'compass')} size={24} color="#C5A46D" />
             </View>
-          ) : (
-            <View style={styles.placesCardsCol}>
-              {currentCategoryPlaces.map((place, pIdx) => {
-                const hasGps = place.latitude != null && place.longitude != null;
-                return (
-                  <View key={place.id || `p-${pIdx}`} style={styles.placeItemCard}>
-                    {/* Thumbnail Image */}
+            <Text style={styles.npEmptyTitle}>
+              {searchNorm
+                ? `No listings match "${nearbySearchQuery.trim()}"`
+                : `No ${activeCatObj.label} listings added yet`}
+            </Text>
+            <Text style={styles.npEmptySub}>
+              {searchNorm
+                ? 'Try clearing your search keyword or switching to All Categories.'
+                : `Add real nearby destinations with verified details for guests staying at ${currentActiveHotel?.name || 'this property'}.`}
+            </Text>
+            <View style={styles.npEmptyActions}>
+              {searchNorm ? (
+                <TouchableOpacity
+                  style={styles.npPrimaryBtn}
+                  onPress={() => setNearbySearchQuery('')}
+                  activeOpacity={0.85}
+                >
+                  <LucideIcon name="x" size={13} color="#101114" />
+                  <Text style={styles.npPrimaryBtnText}>Clear Search</Text>
+                </TouchableOpacity>
+              ) : (
+                <>
+                  <TouchableOpacity
+                    style={styles.npPrimaryBtn}
+                    onPress={() => handleOpenAddPlaceModal(selectedPlaceCategory)}
+                    activeOpacity={0.85}
+                  >
+                    <LucideIcon name="plus" size={14} color="#101114" />
+                    <Text style={styles.npPrimaryBtnText}>
+                      Add {isAllView ? 'First Place' : activeCatObj.label}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.npSecondaryBtn}
+                    onPress={handlePopulatePresetPlaces}
+                    activeOpacity={0.8}
+                  >
+                    <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
+                    <Text style={styles.npSecondaryBtnText}>Sync From Server</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          </View>
+        ) : (
+          <View style={styles.npListCol}>
+            {filteredPlaces.map((place, pIdx) => {
+              const hasGps =
+                place.latitude != null &&
+                place.longitude != null &&
+                Number.isFinite(Number(place.latitude)) &&
+                Number.isFinite(Number(place.longitude));
+              const placeCatKey = place._catKey || place.category || activeCatObj.key;
+              const placeCatLabel = place._catLabel || activeCatObj.label;
+              const placeTitle = place.title || place.name || 'Unnamed Place';
+              const placeSubtitle = place.subtitle || place.description || '';
+              const placeAddress = place.address || place.location || '';
+              const placeDistance = place.distance || place.hotelDistance || '';
+              const placeTimings = place.timings || place.hours || place.timing || '';
+
+              return (
+                <View key={place.id || `${placeCatKey}-${pIdx}`} style={styles.npPlaceRow}>
+                  {/* Thumbnail or Vector Icon Placeholder */}
+                  {place.imageLink ? (
                     <Image
-                      source={{ uri: place.imageLink || 'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?w=800&q=80' }}
-                      style={styles.placeItemThumb}
+                      source={{ uri: place.imageLink }}
+                      style={styles.npPlaceThumb}
+                      resizeMode="cover"
                     />
+                  ) : (
+                    <View style={styles.npPlaceThumbPlaceholder}>
+                      <LucideIcon
+                        name={place._catIcon || 'compass'}
+                        size={20}
+                        color="#C5A46D"
+                      />
+                    </View>
+                  )}
 
-                    {/* Middle Info Column */}
-                    <View style={styles.placeItemInfoCol}>
-                      <View style={styles.placeItemTopRow}>
-                        <Text style={styles.placeItemTitle} numberOfLines={1}>
-                          {place.title || place.name}
-                        </Text>
-                        <View style={styles.placeItemBadge}>
-                          <Text style={styles.placeItemBadgeText}>
-                            ★ {place.rating || 4.8}
-                          </Text>
-                        </View>
-                      </View>
-
-                      <Text style={styles.placeItemSubtitle} numberOfLines={1}>
-                        {place.subtitle || place.description || 'Curated Destination'}
+                  {/* Main Details Column */}
+                  <View style={styles.npPlaceInfo}>
+                    <View style={styles.npPlaceTopRow}>
+                      <Text style={styles.npPlaceTitle} numberOfLines={1}>
+                        {placeTitle}
                       </Text>
 
-                      {/* Location & GPS Info */}
-                      <View style={styles.placeItemMetaRow}>
-                        <Text style={styles.placeItemMetaText}>
-                          {place.address || place.location || 'Local Area'} ({place.distance || '1.2 km'})
-                        </Text>
-                        <Text
-                          style={[
-                            styles.placeItemCoordsBadge,
-                            hasGps ? styles.placeItemCoordsValid : styles.placeItemCoordsMissing,
-                          ]}
-                        >
-                          {hasGps
-                            ? `GPS: ${Number(place.latitude).toFixed(4)}, ${Number(place.longitude).toFixed(4)}`
-                            : 'GPS: Missing Coords'}
-                        </Text>
-                      </View>
+                      <View style={styles.npPlaceBadgesRow}>
+                        {isAllView && placeCatLabel ? (
+                          <View style={styles.npCatTagPill}>
+                            <Text style={styles.npCatTagText}>{placeCatLabel}</Text>
+                          </View>
+                        ) : null}
 
-                      {/* 10-Digit ID & Faculty 5-Data Preview */}
-                      <View style={styles.placeIdAndDataRow}>
-                        <View style={styles.placeItem10DigitBadge}>
-                          <Text style={styles.placeItem10DigitLabel}>10-DIGIT ID:</Text>
-                          <Text style={styles.placeItem10DigitValue}>{place.id || 'N/A'}</Text>
+                        {place.rating != null && Number.isFinite(Number(place.rating)) ? (
+                          <View style={styles.npRatingPill}>
+                            <LucideIcon name="star" size={11} color="#C5A46D" />
+                            <Text style={styles.npRatingText}>
+                              {Number(place.rating).toFixed(1)}
+                            </Text>
+                          </View>
+                        ) : null}
+
+                        <View style={[styles.npCoordsBadge, !hasGps && styles.npCoordsBadgeMissing]}>
+                          <Text style={[styles.npCoordsText, !hasGps && styles.npCoordsTextMissing]}>
+                            {hasGps
+                              ? `${Number(place.latitude).toFixed(4)}, ${Number(place.longitude).toFixed(4)}`
+                              : 'No GPS'}
+                          </Text>
                         </View>
-                        {(place.data1 || place.timing || place.hours) && (
-                          <Text style={styles.placeItemDataPoint} numberOfLines={1}>
-                            • {place.data1 || place.timing || place.hours}
-                          </Text>
-                        )}
-                        {(place.data3 || place.offer) && (
-                          <Text style={styles.placeItemDataPoint} numberOfLines={1}>
-                            • {place.data3 || place.offer}
-                          </Text>
-                        )}
                       </View>
                     </View>
 
-                    {/* Right Action Column */}
-                    <View style={styles.placeItemActionsCol}>
-                      <TouchableOpacity
-                        style={styles.placeItemEditBtn}
-                        onPress={() => handleOpenEditPlaceModal(selectedPlaceCategory, place)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={styles.placeItemEditBtnText}> Edit</Text>
-                      </TouchableOpacity>
+                    {placeSubtitle ? (
+                      <Text style={styles.npPlaceSubtitle} numberOfLines={1}>
+                        {placeSubtitle}
+                      </Text>
+                    ) : null}
 
-                      <TouchableOpacity
-                        style={styles.placeItemDirBtn}
-                        onPress={() => handleTestDirections(place)}
-                        activeOpacity={0.8}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <LucideIcon name="compass" size={13} color="#F2EFE8" />
-                          <Text style={styles.placeItemDirBtnText}>Test Directions</Text>
+                    <View style={styles.npPlaceMetaRow}>
+                      {placeAddress ? (
+                        <View style={styles.npMetaItem}>
+                          <LucideIcon name="map-pin" size={11} color="#807E78" />
+                          <Text style={styles.npMetaText} numberOfLines={1}>
+                            {placeAddress}
+                          </Text>
                         </View>
-                      </TouchableOpacity>
+                      ) : null}
 
-                      <TouchableOpacity
-                        style={styles.placeItemDeleteBtn}
-                        onPress={() => handleDeletePlace(selectedPlaceCategory, place.id, place.title)}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={styles.placeItemDeleteBtnText}> Delete</Text>
-                      </TouchableOpacity>
+                      {placeDistance ? (
+                        <Text style={styles.npMetaHighlight}>{placeDistance}</Text>
+                      ) : null}
+
+                      {placeTimings ? (
+                        <Text style={styles.npMetaText} numberOfLines={1}>
+                          {placeTimings}
+                        </Text>
+                      ) : null}
+
+                      {place.id ? (
+                        <Text style={styles.npIdText}>ID: {place.id}</Text>
+                      ) : null}
                     </View>
                   </View>
-                );
-              })}
-            </View>
-          )}
-        </View>
+
+                  {/* Action Buttons */}
+                  <View style={styles.npPlaceActions}>
+                    <TouchableOpacity
+                      style={styles.npRowEditBtn}
+                      onPress={() => handleOpenEditPlaceModal(placeCatKey, place)}
+                      activeOpacity={0.8}
+                    >
+                      <LucideIcon name="edit" size={13} color="#C5A46D" />
+                      <Text style={styles.npRowEditText}>Edit</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.npRowDirBtn,
+                        (!hasGps || !hasHotelCoords) && styles.npRowDirBtnMuted,
+                      ]}
+                      onPress={() => handleTestDirections(place)}
+                      activeOpacity={0.8}
+                    >
+                      <LucideIcon
+                        name="compass"
+                        size={13}
+                        color={hasGps && hasHotelCoords ? '#F2EFE8' : '#6E6C66'}
+                      />
+                      <Text
+                        style={[
+                          styles.npRowDirText,
+                          (!hasGps || !hasHotelCoords) && { color: '#6E6C66' },
+                        ]}
+                      >
+                        Directions
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.npRowDeleteBtn}
+                      onPress={() =>
+                        setPlacesConfirmAction({
+                          type: 'place',
+                          title: `Remove "${placeTitle}"?`,
+                          message: `This will remove "${placeTitle}" from ${placeCatLabel} for ${currentActiveHotel?.name || 'the active property'}.`,
+                          confirmLabel: 'Remove Place',
+                          payload: { categoryKey: placeCatKey, placeId: place.id, placeTitle },
+                        })
+                      }
+                      activeOpacity={0.8}
+                    >
+                      <LucideIcon name="trash-2" size={13} color="#D46A6A" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
       </View>
     );
   };
@@ -4272,9 +5325,10 @@ export default function AdminDashboardScreen({
               <View
                 key={d.destinationId || d._id}
                 style={{
-                  width: 'calc(50% - 7px)',
-                  backgroundColor: '#191B20',
-                  borderRadius: 10,
+                  flex: 1,
+                  minWidth: 320,
+                  backgroundColor: '#1C1D21',
+                  borderRadius: 12,
                   borderWidth: 1,
                   borderColor: 'rgba(197, 164, 109, 0.2)',
                   overflow: 'hidden',
@@ -4311,9 +5365,15 @@ export default function AdminDashboardScreen({
                   </View>
 
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                    <Text style={{ color: '#94A3B8', fontSize: 10.5 }}>🕒 {d.timings || 'Open Daily'}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <LucideIcon name="clock" size={11} color="#C5A46D" />
+                      <Text style={{ color: '#94A3B8', fontSize: 10.5 }}>{d.timings || 'Open Daily'}</Text>
+                    </View>
                     <Text style={{ color: '#807E78', fontSize: 9.5 }}>•</Text>
-                    <Text style={{ color: '#94A3B8', fontSize: 10.5 }}>🎟 {d.entryFee || 'Verified'}</Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <LucideIcon name="ticket" size={11} color="#C5A46D" />
+                      <Text style={{ color: '#94A3B8', fontSize: 10.5 }}>{d.entryFee || 'Verified'}</Text>
+                    </View>
                   </View>
 
                   {Boolean(d.description) && (
@@ -4323,9 +5383,12 @@ export default function AdminDashboardScreen({
                   )}
 
                   {Boolean(d.address) && (
-                    <Text style={{ color: '#807E78', fontSize: 9.5 }} numberOfLines={1}>
-                      📍 {d.address}
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+                      <LucideIcon name="map-pin" size={10} color="#807E78" />
+                      <Text style={{ color: '#807E78', fontSize: 9.5 }} numberOfLines={1}>
+                        {d.address}
+                      </Text>
+                    </View>
                   )}
 
                   <TouchableOpacity
@@ -4359,9 +5422,26 @@ export default function AdminDashboardScreen({
   };
 
   // ===========================================================================
-  // ADD PLACE POPUP MODAL (WITH 10-DIGIT ID & FACULTY 5 DATA POINTS)
+  // ADD / EDIT NEARBY PLACE MODAL
   // ===========================================================================
   const renderPlaceModal = () => {
+    const placeCatOptions = [
+      { key: 'touristPlaces', label: 'Tourist Places', icon: 'compass' },
+      { key: 'shopping', label: 'Shopping & Malls', icon: 'shopping-bag' },
+      { key: 'transportation', label: 'Transit & Mobility', icon: 'truck' },
+      { key: 'hospitals', label: 'Hospitals', icon: 'shield-check' },
+      { key: 'pharmacies', label: 'Pharmacies', icon: 'activity' },
+      { key: 'gyms', label: 'Gyms', icon: 'dumbbell' },
+      { key: 'pools', label: 'Swimming Pools', icon: 'waves' },
+      { key: 'takeaways', label: 'Takeaways', icon: 'shopping-bag' },
+      { key: 'dining', label: 'Dining', icon: 'utensils' },
+      ...((currentActiveHotel?.customCategories || []).map((c) => ({
+        key: c.key || c.id,
+        label: c.name || c.label || c.key,
+        icon: c.icon || 'sparkles',
+      }))),
+    ];
+
     return (
       <Modal
         visible={placeModalVisible}
@@ -4370,16 +5450,16 @@ export default function AdminDashboardScreen({
         onRequestClose={() => setPlaceModalVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalContainer}>
+          <View style={[styles.modalContainer, styles.pmModalContainer]}>
             <View style={styles.modalHeader}>
-              <View>
+              <View style={{ flex: 1, paddingRight: 12 }}>
                 <Text style={styles.modalHeaderTitle}>
-                  {editingPlaceId ? ' Edit Place Details' : '+ Add New Place to Active Hotel'}
+                  {editingPlaceId ? 'Edit Nearby Place' : 'Add Nearby Place'}
                 </Text>
                 <Text style={styles.modalHeaderSub}>
                   {editingPlaceId
-                    ? `Update place specifications • Live GPS routing origin bound to ${currentActiveHotel?.name}`
-                    : `Assigned verified 10-digit ID • Live GPS routing origin bound to ${currentActiveHotel?.name}`}
+                    ? `Update genuine place details for ${currentActiveHotel?.name || 'Active Hotel'}`
+                    : `Register a curated destination for ${currentActiveHotel?.name || 'Active Hotel'}`}
                 </Text>
               </View>
               <TouchableOpacity
@@ -4392,185 +5472,286 @@ export default function AdminDashboardScreen({
 
             <ScrollView
               style={styles.modalScrollView}
-              contentContainerStyle={styles.modalFormContent}
+              contentContainerStyle={styles.pmFormContent}
               showsVerticalScrollIndicator={true}
+              keyboardShouldPersistTaps="handled"
             >
-              <Text style={styles.formLabel}>Target Category *</Text>
-              <View style={styles.availSelectorRow}>
-                {[
-                  { key: 'touristPlaces', label: 'Tourist Places', icon: '' },
-                  { key: 'shopping', label: 'Shopping', icon: '' },
-                  { key: 'transportation', label: 'Transit', icon: '' },
-                  { key: 'hospitals', label: 'Hospitals', icon: '' },
-                  { key: 'pharmacies', label: 'Pharmacies', icon: '' },
-                  { key: 'gyms', label: 'Gyms', icon: '' },
-                  { key: 'pools', label: 'Swimming Pools', icon: '' },
-                  { key: 'takeaways', label: 'Takeaways', icon: '' },
-                  { key: 'dining', label: 'Dining', icon: '' },
-                  ...((currentActiveHotel?.customCategories || []).map((c) => ({
-                    key: c.key || c.id,
-                    label: c.name || c.label || c.key,
-                    icon: c.icon || 'sparkles',
-                  }))),
-                ].map((c) => {
-                  const cKey = c.key;
-                  const isSel = newPlaceForm.category === cKey;
-                  return (
-                    <TouchableOpacity
-                      key={cKey}
-                      style={[styles.availPill, isSel && styles.availPillActiveGreen]}
-                      onPress={() => setNewPlaceForm({ ...newPlaceForm, category: cKey })}
-                    >
-                      <Text style={[styles.availPillText, isSel && { color: '#C5A46D' }]}>
-                        {c.icon} {c.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+              {placeModalError ? (
+                <View style={styles.hmErrorBanner}>
+                  <LucideIcon name="alert-triangle" size={15} color="#D46A6A" />
+                  <Text style={styles.hmErrorText}>{placeModalError}</Text>
+                </View>
+              ) : null}
+
+              {/* SECTION 1: CATEGORY & IDENTITY */}
+              <View style={styles.hmSectionCard}>
+                <View style={styles.hmSectionHeader}>
+                  <View style={styles.hmSectionStepBadge}>
+                    <Text style={styles.hmSectionStepText}>01</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.hmSectionTitle}>Category & Identity</Text>
+                    <Text style={styles.hmSectionSub}>
+                      Select destination category and enter place name
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.hmFieldLabel}>Target Category *</Text>
+                <View style={styles.pmCategoryGrid}>
+                  {placeCatOptions.map((c) => {
+                    const isSel = newPlaceForm.category === c.key;
+                    return (
+                      <TouchableOpacity
+                        key={c.key}
+                        style={[styles.npCatChip, isSel && styles.npCatChipActive]}
+                        onPress={() => setNewPlaceForm({ ...newPlaceForm, category: c.key })}
+                        activeOpacity={0.8}
+                      >
+                        <LucideIcon
+                          name={c.icon || 'compass'}
+                          size={12}
+                          color={isSel ? '#C5A46D' : '#807E78'}
+                        />
+                        <Text style={[styles.npCatChipText, isSel && styles.npCatChipTextActive]}>
+                          {c.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <Text style={[styles.hmFieldLabel, { marginTop: 12 }]}>Place Title / Name *</Text>
+                <TextInput
+                  style={styles.hmInput}
+                  placeholder="Enter official destination name"
+                  placeholderTextColor="#6E6C66"
+                  value={newPlaceForm.title}
+                  onChangeText={(text) => {
+                    if (placeModalError) setPlaceModalError('');
+                    setNewPlaceForm({ ...newPlaceForm, title: text });
+                  }}
+                />
+
+                <Text style={[styles.hmFieldLabel, { marginTop: 10 }]}>Subtitle / Summary (Optional)</Text>
+                <TextInput
+                  style={styles.hmInput}
+                  placeholder="Brief highlight or description"
+                  placeholderTextColor="#6E6C66"
+                  value={newPlaceForm.subtitle}
+                  onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, subtitle: text })}
+                />
               </View>
 
-              <Text style={styles.formLabel}>Place Title / Name *</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="e.g. Lalbagh Botanical Gardens"
-                placeholderTextColor="#807E78"
-                value={newPlaceForm.title}
-                onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, title: text })}
-              />
+              {/* SECTION 2: LOCATION & GPS COORDINATES */}
+              <View style={styles.hmSectionCard}>
+                <View style={styles.hmSectionHeader}>
+                  <View style={styles.hmSectionStepBadge}>
+                    <Text style={styles.hmSectionStepText}>02</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.hmSectionTitle}>Location & GPS Coordinates</Text>
+                    <Text style={styles.hmSectionSub}>
+                      Leave coordinates blank if unknown; genuine GPS pairs calculate straight-line distance automatically
+                    </Text>
+                  </View>
+                </View>
 
-              <Text style={styles.formLabel}>Subtitle / Short Description</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="e.g. Historic Glass House & 240-Acre Royal Botanical Haven"
-                placeholderTextColor="#807E78"
-                value={newPlaceForm.subtitle}
-                onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, subtitle: text })}
-              />
+                <View style={styles.hmGridRow}>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Address / Neighborhood (Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="Street, neighborhood, city"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.address}
+                      onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, address: text })}
+                    />
+                  </View>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Distance From Hotel (Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="Auto-computed if GPS provided"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.distance}
+                      onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, distance: text })}
+                    />
+                  </View>
+                </View>
 
-              <View style={styles.formRow}>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Destination Latitude (GPS) *</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 12.9507"
-                    placeholderTextColor="#807E78"
-                    value={newPlaceForm.latitude}
-                    onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, latitude: text })}
-                    keyboardType="numeric"
-                  />
-                </View>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Destination Longitude (GPS) *</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 77.5848"
-                    placeholderTextColor="#807E78"
-                    value={newPlaceForm.longitude}
-                    onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, longitude: text })}
-                    keyboardType="numeric"
-                  />
-                </View>
-              </View>
-
-              <View style={styles.formRow}>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Address / Area</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 123 Main Avenue, City, Postal Code"
-                    placeholderTextColor="#807E78"
-                    value={newPlaceForm.address}
-                    onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, address: text })}
-                  />
-                </View>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Distance from Hotel</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 3.2 km"
-                    placeholderTextColor="#807E78"
-                    value={newPlaceForm.distance}
-                    onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, distance: text })}
-                  />
-                </View>
-              </View>
-
-              <View style={styles.formRow}>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Rating (out of 5.0)</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 4.9"
-                    placeholderTextColor="#807E78"
-                    value={newPlaceForm.rating}
-                    onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, rating: text })}
-                  />
-                </View>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Operating Hours / Timings</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 6:00 AM - 7:00 PM"
-                    placeholderTextColor="#807E78"
-                    value={newPlaceForm.timings}
-                    onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, timings: text })}
-                  />
+                <View style={styles.hmGridRow}>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Latitude (-90 to 90, Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="e.g. 12.9507"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.latitude}
+                      onChangeText={(text) => {
+                        if (placeModalError) setPlaceModalError('');
+                        setNewPlaceForm({ ...newPlaceForm, latitude: text });
+                      }}
+                      keyboardType="numeric"
+                    />
+                  </View>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Longitude (-180 to 180, Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="e.g. 77.5848"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.longitude}
+                      onChangeText={(text) => {
+                        if (placeModalError) setPlaceModalError('');
+                        setNewPlaceForm({ ...newPlaceForm, longitude: text });
+                      }}
+                      keyboardType="numeric"
+                    />
+                  </View>
                 </View>
               </View>
 
-              <Text style={styles.formLabel}>Image Web Link (URL)</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="https://images.unsplash.com/photo-..."
-                placeholderTextColor="#807E78"
-                value={newPlaceForm.imageLink}
-                onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, imageLink: text })}
-              />
+              {/* SECTION 3: OPERATIONS, RATING & MEDIA */}
+              <View style={styles.hmSectionCard}>
+                <View style={styles.hmSectionHeader}>
+                  <View style={styles.hmSectionStepBadge}>
+                    <Text style={styles.hmSectionStepText}>03</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.hmSectionTitle}>Hours, Rating & Media (Optional)</Text>
+                    <Text style={styles.hmSectionSub}>
+                      Only populate verified hours, ratings, or official media links
+                    </Text>
+                  </View>
+                </View>
 
-              <Text style={styles.formLabel}>Website / Portal URL</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="https://example.com"
-                placeholderTextColor="#807E78"
-                value={newPlaceForm.websiteUrl}
-                onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, websiteUrl: text })}
-              />
+                <View style={styles.hmGridRow}>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Operating Hours (Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="e.g. 09:00 AM - 06:00 PM"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.timings}
+                      onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, timings: text })}
+                    />
+                  </View>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Rating 0–5 (Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="0 to 5"
+                      placeholderTextColor="#6E6C66"
+                      keyboardType="numeric"
+                      value={newPlaceForm.rating}
+                      onChangeText={(text) => {
+                        if (placeModalError) setPlaceModalError('');
+                        setNewPlaceForm({ ...newPlaceForm, rating: text });
+                      }}
+                    />
+                  </View>
+                </View>
 
-              {/* Faculty 5-Column Data Specification */}
-              <View style={styles.catSpecificBlock}>
-                <Text style={styles.formLabel}>Faculty 5 Data Points Specification:</Text>
+                <Text style={[styles.hmFieldLabel, { marginTop: 10 }]}>Image URL (Optional)</Text>
                 <TextInput
-                  style={[styles.formInput, { marginBottom: 6 }]}
-                  placeholder="Data 1 (e.g. ★ 4.9 Guest Rating)"
-                  placeholderTextColor="#807E78"
-                  value={newPlaceForm.data1}
-                  onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data1: text })}
+                  style={styles.hmInput}
+                  placeholder="https://..."
+                  placeholderTextColor="#6E6C66"
+                  autoCapitalize="none"
+                  value={newPlaceForm.imageLink}
+                  onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, imageLink: text })}
                 />
+
+                {newPlaceForm.imageLink.trim() ? (
+                  <View style={styles.pmImagePreviewRow}>
+                    <Image
+                      source={{ uri: newPlaceForm.imageLink.trim() }}
+                      style={styles.pmImagePreviewThumb}
+                      resizeMode="cover"
+                    />
+                    <Text style={styles.pmImagePreviewNote} numberOfLines={1}>
+                      Verified preview from entered URL
+                    </Text>
+                  </View>
+                ) : null}
+
+                <Text style={[styles.hmFieldLabel, { marginTop: 10 }]}>Official Website URL (Optional)</Text>
                 <TextInput
-                  style={[styles.formInput, { marginBottom: 6 }]}
-                  placeholder="Data 2 (e.g. 2.4 km from Hotel)"
-                  placeholderTextColor="#807E78"
-                  value={newPlaceForm.data2}
-                  onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data2: text })}
+                  style={styles.hmInput}
+                  placeholder="https://..."
+                  placeholderTextColor="#6E6C66"
+                  autoCapitalize="none"
+                  value={newPlaceForm.websiteUrl}
+                  onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, websiteUrl: text })}
                 />
+              </View>
+
+              {/* SECTION 4: GUEST CARD HIGHLIGHTS (OPTIONAL) */}
+              <View style={styles.hmSectionCard}>
+                <View style={styles.hmSectionHeader}>
+                  <View style={styles.hmSectionStepBadge}>
+                    <Text style={styles.hmSectionStepText}>04</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.hmSectionTitle}>Concierge Metadata Columns (Optional)</Text>
+                    <Text style={styles.hmSectionSub}>
+                      Structured 5-field detail highlights displayed in Guest Portal tables
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.hmGridRow}>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Highlight 1 (Overview)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="Primary highlight"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.data1}
+                      onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data1: text })}
+                    />
+                  </View>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Highlight 2 (Distance / Access)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="Distance or transit note"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.data2}
+                      onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data2: text })}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.hmGridRow}>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Highlight 3 (Guest Privilege)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="Special note or amenity"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.data3}
+                      onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data3: text })}
+                    />
+                  </View>
+                  <View style={styles.hmGridCol}>
+                    <Text style={styles.hmFieldLabel}>Highlight 4 (Hours / Schedule)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="Visiting schedule"
+                      placeholderTextColor="#6E6C66"
+                      value={newPlaceForm.data4}
+                      onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data4: text })}
+                    />
+                  </View>
+                </View>
+
+                <Text style={[styles.hmFieldLabel, { marginTop: 10 }]}>Highlight 5 (Concierge Note)</Text>
                 <TextInput
-                  style={[styles.formInput, { marginBottom: 6 }]}
-                  placeholder="Data 3 (e.g. Priority Resident Privilege)"
-                  placeholderTextColor="#807E78"
-                  value={newPlaceForm.data3}
-                  onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data3: text })}
-                />
-                <TextInput
-                  style={[styles.formInput, { marginBottom: 6 }]}
-                  placeholder="Data 4 (e.g. Open 6am - 7pm)"
-                  placeholderTextColor="#807E78"
-                  value={newPlaceForm.data4}
-                  onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data4: text })}
-                />
-                <TextInput
-                  style={styles.formInput}
-                  placeholder="Data 5 (e.g. Concierge Chauffeur Booking)"
-                  placeholderTextColor="#807E78"
+                  style={styles.hmInput}
+                  placeholder="Reception assistance or contact info"
+                  placeholderTextColor="#6E6C66"
                   value={newPlaceForm.data5}
                   onChangeText={(text) => setNewPlaceForm({ ...newPlaceForm, data5: text })}
                 />
@@ -4581,16 +5762,23 @@ export default function AdminDashboardScreen({
               <TouchableOpacity
                 style={styles.modalCancelBtn}
                 onPress={() => setPlaceModalVisible(false)}
+                activeOpacity={0.8}
               >
                 <Text style={styles.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.modalSaveBtn}
                 onPress={handleSaveNewPlace}
+                disabled={isLoading}
+                activeOpacity={0.85}
               >
-                <Text style={styles.modalSaveText}>
-                  {editingPlaceId ? ' Save Place Changes' : ' Add Place & Generate 10-Digit ID'}
-                </Text>
+                {isLoading ? (
+                  <ActivityIndicator color="#101114" size="small" />
+                ) : (
+                  <Text style={styles.modalSaveText}>
+                    {editingPlaceId ? 'Save Place Changes' : 'Add Nearby Place'}
+                  </Text>
+                )}
               </TouchableOpacity>
             </View>
           </View>
@@ -4603,6 +5791,20 @@ export default function AdminDashboardScreen({
   // ADD CUSTOM CATEGORY MODAL
   // ===========================================================================
   const renderCustomCategoryModal = () => {
+    const CATEGORY_ICON_CHOICES = [
+      'compass',
+      'sparkles',
+      'star',
+      'map-pin',
+      'utensils',
+      'shopping-bag',
+      'shield-check',
+      'truck',
+      'globe',
+      'award',
+      'activity',
+    ];
+
     return (
       <Modal
         visible={customCatModalVisible}
@@ -4611,12 +5813,12 @@ export default function AdminDashboardScreen({
         onRequestClose={() => setCustomCatModalVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalContainer, { maxWidth: 450 }]}>
+          <View style={[styles.modalContainer, { maxWidth: 480, width: '94%' }]}>
             <View style={styles.modalHeader}>
-              <View>
-                <Text style={styles.modalHeaderTitle}> Add Custom Category</Text>
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text style={styles.modalHeaderTitle}>Add Custom Category</Text>
                 <Text style={styles.modalHeaderSub}>
-                  Create bespoke tracks (e.g. Art Galleries, Temples, Beaches, Nightlife)
+                  Create a dedicated nearby category for {currentActiveHotel?.name || 'Active Hotel'}
                 </Text>
               </View>
               <TouchableOpacity
@@ -4627,38 +5829,69 @@ export default function AdminDashboardScreen({
               </TouchableOpacity>
             </View>
 
-            <View style={[styles.modalFormContent, { padding: 18, gap: 14 }]}>
-              <Text style={styles.formLabel}>Category Display Name *</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="e.g. Art Galleries & Museums"
-                placeholderTextColor="#807E78"
-                value={customCatName}
-                onChangeText={(text) => {
-                  setCustomCatName(text);
-                  if (!customCatKey || customCatKey === customCatName.toLowerCase().replace(/[^a-z0-9]/g, '_')) {
-                    setCustomCatKey(text.toLowerCase().replace(/[^a-z0-9]/g, '_'));
-                  }
-                }}
-              />
+            <View style={styles.pmCustomCatBody}>
+              {customCatError ? (
+                <View style={styles.hmErrorBanner}>
+                  <LucideIcon name="alert-triangle" size={14} color="#D46A6A" />
+                  <Text style={styles.hmErrorText}>{customCatError}</Text>
+                </View>
+              ) : null}
 
-              <Text style={styles.formLabel}>Category Storage Key (Alphanumeric) *</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="e.g. art_galleries"
-                placeholderTextColor="#807E78"
-                value={customCatKey}
-                onChangeText={setCustomCatKey}
-              />
+              <View>
+                <Text style={styles.hmFieldLabel}>Category Display Name *</Text>
+                <TextInput
+                  style={styles.hmInput}
+                  placeholder="e.g. Heritage Walks & Museums"
+                  placeholderTextColor="#6E6C66"
+                  value={customCatName}
+                  onChangeText={(text) => {
+                    if (customCatError) setCustomCatError('');
+                    setCustomCatName(text);
+                    const prevAuto = customCatName.toLowerCase().replace(/[^a-z0-9]/g, '_');
+                    if (!customCatKey || customCatKey === prevAuto) {
+                      setCustomCatKey(text.toLowerCase().replace(/[^a-z0-9]/g, '_'));
+                    }
+                  }}
+                />
+              </View>
 
-              <Text style={styles.formLabel}>Category Icon (Emoji)</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="e.g. sparkles"
-                placeholderTextColor="#807E78"
-                value={customCatIcon}
-                onChangeText={setCustomCatIcon}
-              />
+              <View>
+                <Text style={styles.hmFieldLabel}>Category Storage Key *</Text>
+                <TextInput
+                  style={styles.hmInput}
+                  placeholder="e.g. heritage_walks"
+                  placeholderTextColor="#6E6C66"
+                  autoCapitalize="none"
+                  value={customCatKey}
+                  onChangeText={(text) => {
+                    if (customCatError) setCustomCatError('');
+                    setCustomCatKey(text);
+                  }}
+                />
+              </View>
+
+              <View>
+                <Text style={styles.hmFieldLabel}>Select Category Icon</Text>
+                <View style={styles.pmIconPickerGrid}>
+                  {CATEGORY_ICON_CHOICES.map((iconName) => {
+                    const isPicked = (customCatIcon || 'sparkles') === iconName;
+                    return (
+                      <TouchableOpacity
+                        key={iconName}
+                        style={[styles.pmIconChoiceBtn, isPicked && styles.pmIconChoiceBtnActive]}
+                        onPress={() => setCustomCatIcon(iconName)}
+                        activeOpacity={0.8}
+                      >
+                        <LucideIcon
+                          name={iconName}
+                          size={15}
+                          color={isPicked ? '#C5A46D' : '#807E78'}
+                        />
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
             </View>
 
             <View style={styles.modalFooter}>
@@ -4673,6 +5906,65 @@ export default function AdminDashboardScreen({
                 onPress={handleCreateCustomCategory}
               >
                 <Text style={styles.modalSaveText}>Create Category</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
+
+  // ===========================================================================
+  // DELETE / CLEAR CONFIRMATION MODAL (PREVENTS ACCIDENTAL DATA LOSS)
+  // ===========================================================================
+  const renderPlacesConfirmModal = () => {
+    if (!placesConfirmAction) return null;
+    return (
+      <Modal
+        visible={!!placesConfirmAction}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setPlacesConfirmAction(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalContainer, { maxWidth: 420, width: '92%' }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <View style={styles.pmConfirmDangerBadge}>
+                  <LucideIcon name="alert-triangle" size={17} color="#D46A6A" />
+                </View>
+                <Text style={styles.modalHeaderTitle} numberOfLines={2}>
+                  {placesConfirmAction.title}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.modalCloseBtn}
+                onPress={() => setPlacesConfirmAction(null)}
+              >
+                <LucideIcon name="x" size={16} color="#A5A39D" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ padding: 18 }}>
+              <Text style={styles.pmConfirmMessage}>{placesConfirmAction.message}</Text>
+            </View>
+
+            <View style={styles.modalFooter}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setPlacesConfirmAction(null)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.pmConfirmDeleteBtn}
+                onPress={handleExecuteConfirmedPlacesAction}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.pmConfirmDeleteBtnText}>
+                  {placesConfirmAction.confirmLabel || 'Confirm Delete'}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -4709,15 +6001,17 @@ export default function AdminDashboardScreen({
         onRequestClose={() => setItemModalVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={styles.modalContainer}>
+          <View style={[styles.modalContainer, modalCategory === 'hotels' && styles.hmModalContainer]}>
             {/* Modal Header */}
             <View style={styles.modalHeader}>
-              <View>
+              <View style={{ flex: 1, paddingRight: 12 }}>
                 <Text style={styles.modalHeaderTitle}>
-                  {isEdit ? ` Edit ${catLabel}` : `+ Add New ${catLabel}`}
+                  {isEdit ? `Edit ${catLabel}` : `Add New ${catLabel}`}
                 </Text>
                 <Text style={styles.modalHeaderSub}>
-                  Persists to MongoDB & updates Guest Portal immediately ({modalCategory})
+                  {modalCategory === 'hotels'
+                    ? 'Search verified properties or enter real-world property details manually'
+                    : `Persists to MongoDB & updates Guest Portal immediately (${modalCategory})`}
                 </Text>
               </View>
               <TouchableOpacity
@@ -4734,13 +6028,13 @@ export default function AdminDashboardScreen({
                 <Text style={styles.formCategoryPickerLabel}>SELECT COMPONENT CATEGORY:</Text>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.categoryChipsScroll}>
                   {[
-                    { key: 'restaurants', label: ' Dining', defaultPrice: '₹₹₹₹' },
-                    { key: 'gyms', label: ' Gym & Fitness', defaultPrice: '₹1,500 / day pass' },
-                    { key: 'pools', label: ' Swimming Pool', defaultPrice: 'Resident Access Available' },
-                    { key: 'facilities', label: ' Facility / Service', defaultPrice: 'Complimentary' },
-                    { key: 'takeaway', label: ' Takeaway', defaultPrice: 'Min ₹400' },
-                    { key: 'delivery', label: ' Room Delivery', defaultPrice: 'Free Suite Delivery' },
-                    { key: 'hotels', label: ' Hotel Property', defaultPrice: '₹8,500 / night' },
+                    { key: 'restaurants', label: 'Dining', icon: 'utensils', defaultPrice: '' },
+                    { key: 'gyms', label: 'Gym & Fitness', icon: 'dumbbell', defaultPrice: '' },
+                    { key: 'pools', label: 'Swimming Pool', icon: 'waves', defaultPrice: '' },
+                    { key: 'facilities', label: 'Facility / Service', icon: 'sparkles', defaultPrice: '' },
+                    { key: 'takeaway', label: 'Takeaway', icon: 'shopping-bag', defaultPrice: '' },
+                    { key: 'delivery', label: 'Room Delivery', icon: 'truck', defaultPrice: '' },
+                    { key: 'hotels', label: 'Hotel Property', icon: 'building-2', defaultPrice: '' },
                   ].map((cat) => {
                     const isSelected = modalCategory === cat.key;
                     return (
@@ -4749,15 +6043,28 @@ export default function AdminDashboardScreen({
                         style={[styles.categoryChip, isSelected && styles.categoryChipActive]}
                         onPress={() => {
                           setModalCategory(cat.key);
-                          const curPrice = String(formFields?.price || '');
-                          if (!curPrice || curPrice.includes('₹') || curPrice.includes('Free') || curPrice.includes('Complimentary')) {
-                            setFormFields((prev) => ({ ...prev, price: cat.defaultPrice }));
+                          if (cat.key === 'hotels') {
+                            setHotelModalForm(INITIAL_HOTEL_MODAL_FORM);
+                            setHotelModalImageInput('');
+                            setHotelModalError('');
+                            setPendingProviderOverwrite(null);
+                            if (editedHotelFieldsRef.current) {
+                              editedHotelFieldsRef.current = new Set();
+                            }
+                          } else {
+                            const curPrice = String(formFields?.price || '');
+                            if (!curPrice || curPrice.includes('₹') || curPrice.includes('Free') || curPrice.includes('Complimentary')) {
+                              setFormFields((prev) => ({ ...prev, price: cat.defaultPrice }));
+                            }
                           }
                         }}
                       >
-                        <Text style={[styles.categoryChipText, isSelected && styles.categoryChipTextActive]}>
-                          {cat.label}
-                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <LucideIcon name={cat.icon} size={12} color={isSelected ? "#101114" : "#A5A39D"} />
+                          <Text style={[styles.categoryChipText, isSelected && styles.categoryChipTextActive]}>
+                            {cat.label}
+                          </Text>
+                        </View>
                       </TouchableOpacity>
                     );
                   })}
@@ -4768,254 +6075,674 @@ export default function AdminDashboardScreen({
             {/* Modal Body / Scrollable Form */}
             <ScrollView
               style={styles.modalScrollView}
-              contentContainerStyle={styles.modalFormContent}
+              contentContainerStyle={[
+                styles.modalFormContent,
+                modalCategory === 'hotels' && styles.hmFormContent,
+              ]}
               showsVerticalScrollIndicator={true}
+              keyboardShouldPersistTaps="handled"
             >
-              {/* Image Preview */}
-              {formFields.imageLink ? (
-                <View style={styles.formImagePreviewWrapper}>
-                  <Image source={{ uri: formFields.imageLink }} style={styles.formImagePreview} />
-                  <Text style={styles.formImageNote}>Live Image Preview</Text>
-                </View>
-              ) : null}
+              {modalCategory === 'hotels' ? (
+                <View style={styles.hmRoot}>
+                  {/* Validation / Save Error Banner */}
+                  {hotelModalError ? (
+                    <View style={styles.hmErrorBanner}>
+                      <LucideIcon name="alert-triangle" size={15} color="#D46A6A" />
+                      <Text style={styles.hmErrorText}>{hotelModalError}</Text>
+                    </View>
+                  ) : null}
 
-              {/* Title / Name */}
-              <Text style={styles.formLabel}>Title / Name *</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="e.g. Royal Sea Palace Resort"
-                placeholderTextColor="#807E78"
-                value={formFields.title}
-                onChangeText={(text) => setFormFields({ ...formFields, title: text })}
-              />
+                  {/* Fetching Provider Details Indicator */}
+                  {isFetchingHotelSuggestion ? (
+                    <View style={styles.hmFetchingBanner}>
+                      <ActivityIndicator size="small" color="#C5A46D" />
+                      <Text style={styles.hmFetchingText}>
+                        Fetching verified property details from location provider...
+                      </Text>
+                    </View>
+                  ) : null}
 
-              {/* Subtitle / Description */}
-              <Text style={styles.formLabel}>Subtitle / Short Description</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="e.g. 5-Star Heritage Palace Hotel & Suites"
-                placeholderTextColor="#807E78"
-                value={formFields.subtitle}
-                onChangeText={(text) => setFormFields({ ...formFields, subtitle: text })}
-              />
-
-              {/* Location & Distance */}
-              <View style={styles.formRow}>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Location Area</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. City Center / Neighborhood"
-                    placeholderTextColor="#807E78"
-                    value={formFields.location}
-                    onChangeText={(text) => setFormFields({ ...formFields, location: text })}
-                  />
-                </View>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Distance from Hotel</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 0.5 km"
-                    placeholderTextColor="#807E78"
-                    value={formFields.distance}
-                    onChangeText={(text) => setFormFields({ ...formFields, distance: text })}
-                  />
-                </View>
-              </View>
-
-              {/* Price / Rate & Rating */}
-              <View style={styles.formRow}>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>
-                    {modalCategory === 'hotels'
-                      ? 'Price / Night'
-                      : modalCategory === 'restaurants'
-                        ? 'Price Range / Cost for Two'
-                        : modalCategory === 'gyms'
-                          ? 'Day Pass / Membership Rate'
-                          : (modalCategory === 'pools' || modalCategory === 'swimming_pools')
-                            ? 'Pool Pass Rate / Access Fee'
-                            : modalCategory === 'takeaway'
-                              ? 'Min Order Value'
-                              : (modalCategory === 'delivery' || modalCategory === 'homeDelivery')
-                                ? 'Delivery Fee'
-                                : 'Service Fee / Access (e.g. Complimentary)'}
-                  </Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. ₹24,500 / night"
-                    placeholderTextColor="#807E78"
-                    value={formFields.price}
-                    onChangeText={(text) => setFormFields({ ...formFields, price: text })}
-                  />
-                </View>
-                <View style={styles.formCol}>
-                  <Text style={styles.formLabel}>Rating (out of 5.0)</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 4.9"
-                    placeholderTextColor="#807E78"
-                    value={formFields.rating}
-                    onChangeText={(text) => setFormFields({ ...formFields, rating: text })}
-                  />
-                </View>
-              </View>
-
-              {/* Image Link */}
-              <Text style={styles.formLabel}>Image Web Link (URL)</Text>
-              <TextInput
-                style={styles.formInput}
-                placeholder="https://images.unsplash.com/photo-..."
-                placeholderTextColor="#807E78"
-                value={formFields.imageLink}
-                onChangeText={(text) => setFormFields({ ...formFields, imageLink: text })}
-              />
-
-              {/* Availability Selector */}
-              <Text style={styles.formLabel}>Operational Status</Text>
-              <View style={styles.availSelectorRow}>
-                <TouchableOpacity
-                  style={[
-                    styles.availPill,
-                    formFields.availability === 'Available' && styles.availPillActiveGreen,
-                  ]}
-                  onPress={() => setFormFields({ ...formFields, availability: 'Available' })}
-                >
-                  <Text style={styles.availPillText}> Available</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[
-                    styles.availPill,
-                    formFields.availability === 'Not Available' && styles.availPillActiveRed,
-                  ]}
-                  onPress={() => setFormFields({ ...formFields, availability: 'Not Available' })}
-                >
-                  <Text style={styles.availPillText}> Not Available</Text>
-                </TouchableOpacity>
-              </View>
-
-              {/* Category Specific Options */}
-              {modalCategory === 'restaurants' && (
-                <View style={styles.catSpecificBlock}>
-                  <Text style={styles.formLabel}>Cuisine Type</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. Pan-Asian & Sushi"
-                    placeholderTextColor="#807E78"
-                    value={formFields.cuisine}
-                    onChangeText={(text) => setFormFields({ ...formFields, cuisine: text })}
-                  />
-                  <View style={styles.checkboxRow}>
-                    <TouchableOpacity
-                      style={styles.checkboxItem}
-                      onPress={() =>
-                        setFormFields({
-                          ...formFields,
-                          takeawayEnabled: !formFields.takeawayEnabled,
-                        })
-                      }
-                    >
-                      <View style={styles.checkboxIcon}>
-                        <LucideIcon name={formFields.takeawayEnabled ? "check-circle" : "circle"} size={16} color={formFields.takeawayEnabled ? "#C5A46D" : "#807E78"} />
-                      </View>
-                      <Text style={styles.checkboxLabel}>Enable Takeaway Pickup</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={styles.checkboxItem}
-                      onPress={() =>
-                        setFormFields({
-                          ...formFields,
-                          homeDeliveryEnabled: !formFields.homeDeliveryEnabled,
-                        })
-                      }
-                    >
-                      <View style={styles.checkboxIcon}>
-                        <LucideIcon name={formFields.homeDeliveryEnabled ? "check-circle" : "circle"} size={16} color={formFields.homeDeliveryEnabled ? "#C5A46D" : "#807E78"} />
-                      </View>
-                      <Text style={styles.checkboxLabel}>Enable Room Delivery</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              )}
-
-              {(modalCategory === 'gyms' || modalCategory === 'pools' || modalCategory === 'swimming_pools' || modalCategory === 'facilities' || modalCategory === 'restaurants') && (
-                <View style={styles.catSpecificBlock}>
-                  <Text style={styles.formLabel}>Operating Hours / Timings</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 6:00 AM - 10:00 PM Daily"
-                    placeholderTextColor="#807E78"
-                    value={formFields.timings}
-                    onChangeText={(text) => setFormFields({ ...formFields, timings: text })}
-                  />
-                </View>
-              )}
-
-              {(modalCategory === 'takeaway' || modalCategory === 'delivery') && (
-                <View style={styles.catSpecificBlock}>
-                  <Text style={styles.formLabel}>Estimated Time (Ready / Delivery)</Text>
-                  <TextInput
-                    style={styles.formInput}
-                    placeholder="e.g. 15 mins ready or 25-30 mins"
-                    placeholderTextColor="#807E78"
-                    value={formFields.timeEstimate}
-                    onChangeText={(text) => setFormFields({ ...formFields, timeEstimate: text })}
-                  />
-                </View>
-              )}
-
-              {modalCategory === 'hotels' && (
-                <View style={styles.catSpecificBlock}>
-                  <Text style={styles.formLabel}>Accepted Payment Methods (Hotels Only)</Text>
-                  <View style={styles.optionsGrid}>
-                    {STANDARD_PAYMENT_OPTIONS.map((opt, idx) => {
-                      const isChecked = formFields.paymentMethods.some(
-                        (m) =>
-                          m.toLowerCase().includes(opt.toLowerCase()) ||
-                          opt.toLowerCase().includes(m.toLowerCase())
-                      );
-                      return (
-                        <TouchableOpacity
-                          key={`opt-f-${idx}`}
-                          style={[
-                            styles.paymentOptionItem,
-                            isChecked && styles.paymentOptionItemChecked,
-                          ]}
-                          onPress={() => {
-                            const cur = formFields.paymentMethods;
-                            const next = isChecked
-                              ? cur.filter(
-                                (m) =>
-                                  !m.toLowerCase().includes(opt.toLowerCase()) &&
-                                  !opt.toLowerCase().includes(m.toLowerCase())
-                              )
-                              : [...cur, opt];
-                            setFormFields({ ...formFields, paymentMethods: next });
-                          }}
-                        >
-                          <View
-                            style={[
-                              styles.optCheckbox,
-                              isChecked && styles.optCheckboxChecked,
-                            ]}
-                          >
-                            <LucideIcon name={isChecked ? "check-circle" : "circle"} size={16} color={isChecked ? "#C5A46D" : "#807E78"} />
-                          </View>
-                          <Text
-                            style={[
-                              styles.optLabel,
-                              isChecked && styles.optLabelChecked,
-                            ]}
-                          >
-                            {opt}
+                  {/* Manual Field Overwrite Guard Confirmation */}
+                  {pendingProviderOverwrite ? (
+                    <View style={styles.hmOverwriteBanner}>
+                      <View style={styles.hmOverwriteInfo}>
+                        <LucideIcon name="info" size={15} color="#C5A46D" />
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.hmOverwriteTitle}>
+                            Replace manually edited fields with provider data?
                           </Text>
+                          <Text style={styles.hmOverwriteSub}>
+                            You edited {pendingProviderOverwrite.conflictingKeys?.length || 0} field(s) manually. Choose whether to replace them with "{pendingProviderOverwrite.incoming?.name || 'selected property'}".
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={styles.hmOverwriteActions}>
+                        <TouchableOpacity
+                          style={styles.hmOverwriteKeepBtn}
+                          onPress={() => setPendingProviderOverwrite(null)}
+                          activeOpacity={0.8}
+                        >
+                          <Text style={styles.hmOverwriteKeepText}>Keep My Edits</Text>
                         </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.hmOverwriteApplyBtn}
+                          onPress={handleApplyProviderOverwrite}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={styles.hmOverwriteApplyText}>Apply Provider Fields</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : null}
+
+                  {/* SECTION 1: PROPERTY IDENTITY */}
+                  <View style={[styles.hmSectionCard, styles.hmIdentitySection]}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>01</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Property Identity</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Type a hotel name to search real-world properties and auto-fill genuine address & GPS fields
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.hmFieldLabel}>Hotel Name *</Text>
+                    <View style={styles.hmAutocompleteWrap}>
+                      <HotelAutocompleteSearch
+                        value={hotelModalForm.name}
+                        onChangeText={(text) => updateHotelModalField('name', text)}
+                        onSelectHotel={handleSelectHotelModalSuggestion}
+                        includeRegistered={false}
+                        compact={true}
+                        placeholder="Search hotel name (e.g. Taj Mahal Palace, ITC Grand Chola)..."
+                      />
+                    </View>
+
+                    {hotelModalForm.placeId || hotelModalForm.source ? (
+                      <View style={styles.hmProviderMetaRow}>
+                        <LucideIcon name="check-circle" size={12} color="#5BB98C" />
+                        <Text style={styles.hmProviderMetaText}>
+                          Linked source: {hotelModalForm.source === 'google_places' ? 'Google Places' : hotelModalForm.source === 'photon_komoot' ? 'Komoot Photon' : hotelModalForm.source === 'osm_nominatim' || hotelModalForm.source === 'openstreetmap' || hotelModalForm.source === 'osm' ? 'OpenStreetMap Nominatim' : hotelModalForm.source || 'Verified Directory'}
+                          {hotelModalForm.placeId ? ` • ID: ${String(hotelModalForm.placeId).slice(0, 28)}` : ''}
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    <Text style={[styles.hmFieldLabel, { marginTop: 12 }]}>Subtitle / Property Tagline</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="e.g. Luxury Waterfront Heritage Hotel"
+                      placeholderTextColor="#6E6C66"
+                      value={hotelModalForm.subtitle}
+                      onChangeText={(text) => updateHotelModalField('subtitle', text)}
+                    />
+                  </View>
+
+                  {/* SECTION 2: LOCATION & ADDRESS */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>02</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Location & Address</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Physical address and verified GPS coordinates used for Guest Portal maps & nearby distance calculations
+                        </Text>
+                      </View>
+                      {Number.isFinite(parseFloat(hotelModalForm.latitude)) &&
+                      Number.isFinite(parseFloat(hotelModalForm.longitude)) ? (
+                        <View style={styles.hmGpsBadge}>
+                          <LucideIcon name="map-pin" size={11} color="#5BB98C" />
+                          <Text style={styles.hmGpsBadgeText}>GPS Ready</Text>
+                        </View>
+                      ) : null}
+                    </View>
+
+                    <Text style={styles.hmFieldLabel}>Street Address</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="e.g. Apollo Bunder, Colaba"
+                      placeholderTextColor="#6E6C66"
+                      value={hotelModalForm.address}
+                      onChangeText={(text) => updateHotelModalField('address', text)}
+                    />
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>City</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. Mumbai"
+                          placeholderTextColor="#6E6C66"
+                          value={hotelModalForm.city}
+                          onChangeText={(text) => updateHotelModalField('city', text)}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>State / Region</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. Maharashtra"
+                          placeholderTextColor="#6E6C66"
+                          value={hotelModalForm.state}
+                          onChangeText={(text) => updateHotelModalField('state', text)}
+                        />
+                      </View>
+                    </View>
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Country</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. India"
+                          placeholderTextColor="#6E6C66"
+                          value={hotelModalForm.country}
+                          onChangeText={(text) => updateHotelModalField('country', text)}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Postal Code</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. 400001"
+                          placeholderTextColor="#6E6C66"
+                          value={hotelModalForm.postalCode}
+                          onChangeText={(text) => updateHotelModalField('postalCode', text)}
+                        />
+                      </View>
+                    </View>
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Latitude (-90 to 90)</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. 18.9217"
+                          placeholderTextColor="#6E6C66"
+                          keyboardType="numeric"
+                          value={hotelModalForm.latitude}
+                          onChangeText={(text) => updateHotelModalField('latitude', text)}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Longitude (-180 to 180)</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. 72.8332"
+                          placeholderTextColor="#6E6C66"
+                          keyboardType="numeric"
+                          value={hotelModalForm.longitude}
+                          onChangeText={(text) => updateHotelModalField('longitude', text)}
+                        />
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* SECTION 3: CONTACT INFORMATION */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>03</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Contact Information</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Direct guest reception telephone and official property website
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Contact Phone Number</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. +91 22 6665 3366"
+                          placeholderTextColor="#6E6C66"
+                          value={hotelModalForm.contactNumber}
+                          onChangeText={(text) => updateHotelModalField('contactNumber', text)}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Official Website</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. https://hotelwebsite.com"
+                          placeholderTextColor="#6E6C66"
+                          autoCapitalize="none"
+                          value={hotelModalForm.websiteUrl}
+                          onChangeText={(text) => updateHotelModalField('websiteUrl', text)}
+                        />
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* SECTION 4: HOTEL DETAILS & STATUS */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>04</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Hotel Details & Status</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Leave pricing or rating blank if unavailable — no simulated values will be shown
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Price / Night</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="Optional (e.g. ₹12,500)"
+                          placeholderTextColor="#6E6C66"
+                          value={hotelModalForm.pricePerNight}
+                          onChangeText={(text) => updateHotelModalField('pricePerNight', text)}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Star / Guest Rating (0–5)</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="Optional (0 to 5)"
+                          placeholderTextColor="#6E6C66"
+                          keyboardType="numeric"
+                          value={hotelModalForm.rating}
+                          onChangeText={(text) => updateHotelModalField('rating', text)}
+                        />
+                      </View>
+                    </View>
+
+                    <Text style={[styles.hmFieldLabel, { marginTop: 12 }]}>Operational Status</Text>
+                    <View style={styles.availSelectorRow}>
+                      <TouchableOpacity
+                        style={[
+                          styles.availPill,
+                          hotelModalForm.availability && styles.availPillActiveGreen,
+                        ]}
+                        onPress={() => updateHotelModalField('availability', true)}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <LucideIcon
+                            name="check-circle"
+                            size={14}
+                            color={hotelModalForm.availability ? '#5BB98C' : '#807E78'}
+                          />
+                          <Text style={styles.availPillText}>Available on Portal</Text>
+                        </View>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[
+                          styles.availPill,
+                          !hotelModalForm.availability && styles.availPillActiveRed,
+                        ]}
+                        onPress={() => updateHotelModalField('availability', false)}
+                      >
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <LucideIcon
+                            name="x"
+                            size={14}
+                            color={!hotelModalForm.availability ? '#D46A6A' : '#807E78'}
+                          />
+                          <Text style={styles.availPillText}>Unavailable / Hidden</Text>
+                        </View>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {/* SECTION 5: PROPERTY IMAGES */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>05</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Property Images</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Add verified hotel image URLs or upload an image file (first photo is used as the primary banner)
+                        </Text>
+                      </View>
+                    </View>
+
+                    {Platform.OS === 'web' && (
+                      <input
+                        ref={hotelModalFileInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleHotelModalFileSelect}
+                        style={{ display: 'none' }}
+                      />
+                    )}
+
+                    <View style={styles.hmImageAddRow}>
+                      <TextInput
+                        style={[styles.hmInput, { flex: 1 }]}
+                        placeholder="Paste verified image URL (https://...)"
+                        placeholderTextColor="#6E6C66"
+                        autoCapitalize="none"
+                        value={hotelModalImageInput}
+                        onChangeText={setHotelModalImageInput}
+                      />
+                      <TouchableOpacity
+                        style={styles.hmAddImageBtn}
+                        onPress={handleAddHotelModalImageUrl}
+                        activeOpacity={0.85}
+                      >
+                        <LucideIcon name="plus" size={14} color="#101114" />
+                        <Text style={styles.hmAddImageBtnText}>Add URL</Text>
+                      </TouchableOpacity>
+                      {Platform.OS === 'web' && (
+                        <TouchableOpacity
+                          style={styles.hmUploadFileBtn}
+                          onPress={() => hotelModalFileInputRef.current && hotelModalFileInputRef.current.click()}
+                          activeOpacity={0.85}
+                        >
+                          <LucideIcon name="upload" size={14} color="#C5A46D" />
+                          <Text style={styles.hmUploadFileBtnText}>Upload File</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+
+                    {(() => {
+                      const galleryList =
+                        Array.isArray(hotelModalForm.images) && hotelModalForm.images.length > 0
+                          ? hotelModalForm.images
+                          : hotelModalForm.imageLink
+                            ? [hotelModalForm.imageLink]
+                            : [];
+                      if (galleryList.length === 0) {
+                        return (
+                          <View style={styles.hmEmptyGallery}>
+                            <LucideIcon name="image" size={20} color="#6E6C66" />
+                            <Text style={styles.hmEmptyGalleryText}>
+                              No property images attached yet. Add a URL or upload a photo above.
+                            </Text>
+                          </View>
+                        );
+                      }
+                      return (
+                        <View style={styles.hmGalleryGrid}>
+                          {galleryList.map((imgUri, idx) => (
+                            <View key={`hm-img-${idx}`} style={styles.hmGalleryThumbWrap}>
+                              <Image source={{ uri: imgUri }} style={styles.hmGalleryThumb} resizeMode="cover" />
+                              {idx === 0 && (
+                                <View style={styles.hmPrimaryImgTag}>
+                                  <Text style={styles.hmPrimaryImgTagText}>Primary</Text>
+                                </View>
+                              )}
+                              <TouchableOpacity
+                                style={styles.hmRemoveImgBtn}
+                                onPress={() => handleRemoveHotelModalImage(idx)}
+                                activeOpacity={0.8}
+                              >
+                                <LucideIcon name="x" size={11} color="#F2EFE8" />
+                              </TouchableOpacity>
+                            </View>
+                          ))}
+                        </View>
                       );
-                    })}
+                    })()}
+                  </View>
+
+                  {/* SECTION 6: ACCEPTED PAYMENT METHODS */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>06</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Accepted Payment Methods</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Select guest payment instruments accepted at check-in and concierge billing
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.optionsGrid}>
+                      {STANDARD_PAYMENT_OPTIONS.map((opt, idx) => {
+                        const isChecked = (hotelModalForm.paymentMethods || []).some(
+                          (m) =>
+                            m.toLowerCase().includes(opt.toLowerCase()) ||
+                            opt.toLowerCase().includes(m.toLowerCase())
+                        );
+                        return (
+                          <TouchableOpacity
+                            key={`hm-pay-${idx}`}
+                            style={[
+                              styles.paymentOptionItem,
+                              isChecked && styles.paymentOptionItemChecked,
+                            ]}
+                            onPress={() => handleToggleHotelModalPayment(opt)}
+                            activeOpacity={0.8}
+                          >
+                            <View
+                              style={[
+                                styles.optCheckbox,
+                                isChecked && styles.optCheckboxChecked,
+                              ]}
+                            >
+                              <LucideIcon
+                                name={isChecked ? 'check-circle' : 'circle'}
+                                size={16}
+                                color={isChecked ? '#C5A46D' : '#807E78'}
+                              />
+                            </View>
+                            <Text
+                              style={[
+                                styles.optLabel,
+                                isChecked && styles.optLabelChecked,
+                              ]}
+                            >
+                              {opt}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
                   </View>
                 </View>
+              ) : (
+                <>
+                  {/* Image Preview */}
+                  {formFields.imageLink ? (
+                    <View style={styles.formImagePreviewWrapper}>
+                      <Image source={{ uri: formFields.imageLink }} style={styles.formImagePreview} />
+                      <Text style={styles.formImageNote}>Live Image Preview</Text>
+                    </View>
+                  ) : null}
+
+                  {/* Title / Name */}
+                  <Text style={styles.formLabel}>Title / Name *</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    placeholder="e.g. Royal Sea Palace Resort"
+                    placeholderTextColor="#807E78"
+                    value={formFields.title}
+                    onChangeText={(text) => setFormFields({ ...formFields, title: text })}
+                  />
+
+                  {/* Subtitle / Description */}
+                  <Text style={styles.formLabel}>Subtitle / Short Description</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    placeholder="e.g. 5-Star Heritage Palace Hotel & Suites"
+                    placeholderTextColor="#807E78"
+                    value={formFields.subtitle}
+                    onChangeText={(text) => setFormFields({ ...formFields, subtitle: text })}
+                  />
+
+                  {/* Location & Distance */}
+                  <View style={styles.formRow}>
+                    <View style={styles.formCol}>
+                      <Text style={styles.formLabel}>Location Area</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="e.g. City Center / Neighborhood"
+                        placeholderTextColor="#807E78"
+                        value={formFields.location}
+                        onChangeText={(text) => setFormFields({ ...formFields, location: text })}
+                      />
+                    </View>
+                    <View style={styles.formCol}>
+                      <Text style={styles.formLabel}>Distance from Hotel</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="e.g. 0.5 km"
+                        placeholderTextColor="#807E78"
+                        value={formFields.distance}
+                        onChangeText={(text) => setFormFields({ ...formFields, distance: text })}
+                      />
+                    </View>
+                  </View>
+
+                  {/* Price / Rate & Rating */}
+                  <View style={styles.formRow}>
+                    <View style={styles.formCol}>
+                      <Text style={styles.formLabel}>
+                        {modalCategory === 'restaurants'
+                          ? 'Price Range / Cost for Two'
+                          : modalCategory === 'gyms'
+                            ? 'Day Pass / Membership Rate'
+                            : (modalCategory === 'pools' || modalCategory === 'swimming_pools')
+                              ? 'Pool Pass Rate / Access Fee'
+                              : modalCategory === 'takeaway'
+                                ? 'Min Order Value'
+                                : (modalCategory === 'delivery' || modalCategory === 'homeDelivery')
+                                  ? 'Delivery Fee'
+                                  : 'Service Fee / Access (e.g. Complimentary)'}
+                      </Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="e.g. ₹2,500"
+                        placeholderTextColor="#807E78"
+                        value={formFields.price}
+                        onChangeText={(text) => setFormFields({ ...formFields, price: text })}
+                      />
+                    </View>
+                    <View style={styles.formCol}>
+                      <Text style={styles.formLabel}>Rating (out of 5.0)</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="e.g. 4.8"
+                        placeholderTextColor="#807E78"
+                        value={formFields.rating}
+                        onChangeText={(text) => setFormFields({ ...formFields, rating: text })}
+                      />
+                    </View>
+                  </View>
+
+                  {/* Image Link */}
+                  <Text style={styles.formLabel}>Image Web Link (URL)</Text>
+                  <TextInput
+                    style={styles.formInput}
+                    placeholder="https://..."
+                    placeholderTextColor="#807E78"
+                    value={formFields.imageLink}
+                    onChangeText={(text) => setFormFields({ ...formFields, imageLink: text })}
+                  />
+
+                  {/* Availability Selector */}
+                  <Text style={styles.formLabel}>Operational Status</Text>
+                  <View style={styles.availSelectorRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.availPill,
+                        formFields.availability === 'Available' && styles.availPillActiveGreen,
+                      ]}
+                      onPress={() => setFormFields({ ...formFields, availability: 'Available' })}
+                    >
+                      <Text style={styles.availPillText}> Available</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.availPill,
+                        formFields.availability === 'Not Available' && styles.availPillActiveRed,
+                      ]}
+                      onPress={() => setFormFields({ ...formFields, availability: 'Not Available' })}
+                    >
+                      <Text style={styles.availPillText}> Not Available</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Category Specific Options */}
+                  {modalCategory === 'restaurants' && (
+                    <View style={styles.catSpecificBlock}>
+                      <Text style={styles.formLabel}>Cuisine Type</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="e.g. Pan-Asian & Sushi"
+                        placeholderTextColor="#807E78"
+                        value={formFields.cuisine}
+                        onChangeText={(text) => setFormFields({ ...formFields, cuisine: text })}
+                      />
+                      <View style={styles.checkboxRow}>
+                        <TouchableOpacity
+                          style={styles.checkboxItem}
+                          onPress={() =>
+                            setFormFields({
+                              ...formFields,
+                              takeawayEnabled: !formFields.takeawayEnabled,
+                            })
+                          }
+                        >
+                          <View style={styles.checkboxIcon}>
+                            <LucideIcon name={formFields.takeawayEnabled ? "check-circle" : "circle"} size={16} color={formFields.takeawayEnabled ? "#C5A46D" : "#807E78"} />
+                          </View>
+                          <Text style={styles.checkboxLabel}>Enable Takeaway Pickup</Text>
+                        </TouchableOpacity>
+
+                        <TouchableOpacity
+                          style={styles.checkboxItem}
+                          onPress={() =>
+                            setFormFields({
+                              ...formFields,
+                              homeDeliveryEnabled: !formFields.homeDeliveryEnabled,
+                            })
+                          }
+                        >
+                          <View style={styles.checkboxIcon}>
+                            <LucideIcon name={formFields.homeDeliveryEnabled ? "check-circle" : "circle"} size={16} color={formFields.homeDeliveryEnabled ? "#C5A46D" : "#807E78"} />
+                          </View>
+                          <Text style={styles.checkboxLabel}>Enable Room Delivery</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+
+                  {(modalCategory === 'gyms' || modalCategory === 'pools' || modalCategory === 'swimming_pools' || modalCategory === 'facilities' || modalCategory === 'restaurants') && (
+                    <View style={styles.catSpecificBlock}>
+                      <Text style={styles.formLabel}>Operating Hours / Timings</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="e.g. 6:00 AM - 10:00 PM Daily"
+                        placeholderTextColor="#807E78"
+                        value={formFields.timings}
+                        onChangeText={(text) => setFormFields({ ...formFields, timings: text })}
+                      />
+                    </View>
+                  )}
+
+                  {(modalCategory === 'takeaway' || modalCategory === 'delivery') && (
+                    <View style={styles.catSpecificBlock}>
+                      <Text style={styles.formLabel}>Estimated Time (Ready / Delivery)</Text>
+                      <TextInput
+                        style={styles.formInput}
+                        placeholder="e.g. 15 mins ready or 25-30 mins"
+                        placeholderTextColor="#807E78"
+                        value={formFields.timeEstimate}
+                        onChangeText={(text) => setFormFields({ ...formFields, timeEstimate: text })}
+                      />
+                    </View>
+                  )}
+                </>
               )}
             </ScrollView>
 
@@ -5032,14 +6759,20 @@ export default function AdminDashboardScreen({
               <TouchableOpacity
                 style={styles.modalSaveBtn}
                 onPress={handleSaveItem}
-                disabled={isLoading}
+                disabled={isLoading || isFetchingHotelSuggestion}
                 activeOpacity={0.85}
               >
                 {isLoading ? (
                   <ActivityIndicator color="#101114" size="small" />
                 ) : (
                   <Text style={styles.modalSaveText}>
-                    {isEdit ? 'Update & Save' : 'Save Component'}
+                    {isEdit
+                      ? modalCategory === 'hotels'
+                        ? 'Update Hotel Property'
+                        : 'Update & Save'
+                      : modalCategory === 'hotels'
+                        ? 'Register Hotel Property'
+                        : 'Save Component'}
                   </Text>
                 )}
               </TouchableOpacity>
@@ -5186,11 +6919,15 @@ export default function AdminDashboardScreen({
                           <Text style={styles.hotelSwitcherItemMeta}>
                             ID: {h.hotelPropertyId || h.id || 'N/A'}
                           </Text>
-                          <Text style={styles.hotelSwitcherItemMetaDivider}>•</Text>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
-                            <LucideIcon name="star" size={11} color="#C5A46D" />
-                            <Text style={styles.hotelSwitcherItemMeta}>{h.rating || '4.8'}</Text>
-                          </View>
+                          {h.rating ? (
+                            <>
+                              <Text style={styles.hotelSwitcherItemMetaDivider}>•</Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3 }}>
+                                <LucideIcon name="star" size={11} color="#C5A46D" />
+                                <Text style={styles.hotelSwitcherItemMeta}>{h.rating}</Text>
+                              </View>
+                            </>
+                          ) : null}
                           {h.pricePerNight ? (
                             <>
                               <Text style={styles.hotelSwitcherItemMetaDivider}>•</Text>
@@ -5469,6 +7206,7 @@ export default function AdminDashboardScreen({
       {itemModalVisible && renderItemModal()}
       {placeModalVisible && renderPlaceModal()}
       {customCatModalVisible && renderCustomCategoryModal()}
+      {placesConfirmAction && renderPlacesConfirmModal()}
       {hotelSwitcherOpen && renderHotelSwitcherModal()}
     </View>
   );
@@ -5484,8 +7222,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingVertical: 12,
-    paddingHorizontal: 16,
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+    paddingHorizontal: 20,
+    backgroundColor: '#15161A',
     borderBottomWidth: 1,
     borderBottomColor: '#2A2B31',
     flexWrap: 'wrap',
@@ -5494,66 +7232,76 @@ const styles = StyleSheet.create({
   adminHeaderLeft: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    flexWrap: 'wrap',
+    gap: 12,
+    flexShrink: 1,
   },
   adminHeaderLogo: {
     fontSize: 22,
   },
   adminHeaderTitle: {
     color: '#F2EFE8',
-    fontSize: 14,
-    fontWeight: '900',
-    letterSpacing: 1,
+    fontSize: 15,
+    fontWeight: '800',
+    letterSpacing: 0.8,
   },
   adminHeaderSubtitle: {
     color: '#A5A39D',
-    fontSize: 11,
+    fontSize: 11.5,
+    marginTop: 1,
   },
   adminHeaderRight: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 10,
   },
   addComponentHeaderBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
     backgroundColor: '#C5A46D',
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#F6E05E',
+    borderColor: '#C5A46D',
     ...Platform.select({
       web: { cursor: 'pointer' },
     }),
   },
   addComponentHeaderBtnText: {
     color: '#101114',
-    fontSize: 11,
-    fontWeight: '900',
-  },
-  guestPortalBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    backgroundColor: 'rgba(197, 164, 109, 0.15)',
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#C5A46D',
-  },
-  guestPortalBtnText: {
-    color: '#C5A46D',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '800',
   },
-  logoutBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    backgroundColor: 'rgba(217, 83, 79, 0.15)',
-    borderRadius: 6,
+  guestPortalBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 13,
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(248, 113, 113, 0.4)',
+    borderColor: 'rgba(197, 164, 109, 0.45)',
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  guestPortalBtnText: {
+    color: '#F2EFE8',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  logoutBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    backgroundColor: 'rgba(217, 83, 79, 0.12)',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(217, 83, 79, 0.35)',
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
   },
   logoutBtnText: {
     color: '#D9534F',
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '700',
   },
   toast: {
@@ -5591,16 +7339,16 @@ const styles = StyleSheet.create({
     flexDirection: 'column',
   },
   tabsBar: {
-    width: 240,
+    width: 260,
     backgroundColor: '#15161A',
     borderRightWidth: 1,
     borderRightColor: '#2A2B31',
-    paddingVertical: 12,
-    paddingHorizontal: 8,
+    paddingVertical: 14,
+    paddingHorizontal: 10,
   },
   tabsBarTablet: {
-    width: 210,
-    paddingHorizontal: 6,
+    width: 220,
+    paddingHorizontal: 8,
   },
   tabsBarMobile: {
     width: '100%',
@@ -5688,27 +7436,34 @@ const styles = StyleSheet.create({
   tabButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
+    gap: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 14,
     borderRadius: 8,
     backgroundColor: 'transparent',
+    borderLeftWidth: 3,
+    borderLeftColor: 'transparent',
+    ...Platform.select({
+      web: { cursor: 'pointer', transition: 'all 0.15s ease' },
+    }),
   },
   tabButtonActive: {
-    backgroundColor: 'rgba(197, 164, 109, 0.16)',
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(197, 164, 109, 0.4)',
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    borderLeftWidth: 3,
+    borderLeftColor: '#C5A46D',
   },
   tabIcon: {
-    fontSize: 15,
+    fontSize: 16,
   },
   tabLabel: {
     color: '#A5A39D',
-    fontSize: 12,
+    fontSize: 13.5,
     fontWeight: '600',
   },
   tabLabelActive: {
-    color: '#C5A46D',
+    color: '#F2EFE8',
     fontWeight: '800',
   },
 
@@ -5738,14 +7493,15 @@ const styles = StyleSheet.create({
   },
   overviewGreeting: {
     color: '#C5A46D',
-    fontSize: 14,
+    fontSize: 18,
     fontWeight: '900',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
   },
   overviewSub: {
     color: '#A5A39D',
-    fontSize: 11,
-    marginTop: 2,
+    fontSize: 13,
+    marginTop: 4,
+    lineHeight: 18,
   },
   resetButton: {
     paddingVertical: 8,
@@ -5764,17 +7520,17 @@ const styles = StyleSheet.create({
   metricsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 12,
+    gap: 14,
   },
   metricCard: {
     flex: 1,
-    minWidth: 150,
+    minWidth: 175,
     backgroundColor: '#1C1D21',
-    borderRadius: 10,
-    padding: 14,
+    borderRadius: 12,
+    padding: 16,
     borderWidth: 1,
     borderColor: '#2A2B31',
-    gap: 4,
+    gap: 6,
     ...Platform.select({
       web: {
         cursor: 'pointer',
@@ -5787,39 +7543,40 @@ const styles = StyleSheet.create({
   },
   metricValue: {
     color: '#F2EFE8',
-    fontSize: 18,
+    fontSize: 24,
     fontWeight: '900',
   },
   metricLabel: {
     color: '#C5A46D',
-    fontSize: 11.5,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '800',
   },
   metricSub: {
     color: '#807E78',
-    fontSize: 10,
+    fontSize: 11.5,
   },
 
   subSectionTitle: {
     color: '#F2EFE8',
-    fontSize: 13,
-    fontWeight: '800',
-    marginTop: 8,
+    fontSize: 16,
+    fontWeight: '900',
+    marginTop: 10,
+    letterSpacing: 0.3,
   },
   shortcutsRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 12,
+    gap: 14,
   },
   shortcutCard: {
     flex: 1,
-    minWidth: 200,
+    minWidth: 220,
     backgroundColor: '#1C1D21',
-    borderRadius: 10,
-    padding: 14,
+    borderRadius: 12,
+    padding: 18,
     borderWidth: 1,
     borderColor: '#2A2B31',
-    gap: 6,
+    gap: 8,
     ...Platform.select({
       web: {
         cursor: 'pointer',
@@ -5853,14 +7610,15 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     color: '#F2EFE8',
-    fontSize: 15,
+    fontSize: 18,
     fontWeight: '900',
     letterSpacing: 0.5,
   },
   sectionSub: {
     color: '#A5A39D',
-    fontSize: 11.5,
-    marginTop: 2,
+    fontSize: 13,
+    marginTop: 4,
+    lineHeight: 18,
   },
   headerButtonsRow: {
     flexDirection: 'row',
@@ -5868,10 +7626,10 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   createItemBtn: {
-    paddingVertical: 7,
-    paddingHorizontal: 14,
+    paddingVertical: 8,
+    paddingHorizontal: 16,
     backgroundColor: 'rgba(197, 164, 109, 0.22)',
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#C5A46D',
     ...Platform.select({
@@ -5882,20 +7640,20 @@ const styles = StyleSheet.create({
   },
   createItemBtnText: {
     color: '#F2EFE8',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '800',
   },
   addBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 12,
-    backgroundColor: '#2A2B31',
-    borderRadius: 6,
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    backgroundColor: '#25262B',
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#2A2B31',
   },
   addBtnText: {
     color: '#C5A46D',
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '800',
   },
   // Vertical Hotel List & Payment Status Styles
@@ -5903,11 +7661,11 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   verticalHotelCard: {
-    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+    backgroundColor: '#1C1D21',
     borderRadius: 14,
     borderWidth: 1,
     borderColor: '#2A2B31',
-    padding: 16,
+    padding: 18,
     gap: 14,
     shadowColor: '#000',
     shadowOpacity: 0.25,
@@ -5920,14 +7678,14 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   verticalHotelThumb: {
-    width: 100,
-    height: 80,
-    borderRadius: 10,
+    width: 110,
+    height: 90,
+    borderRadius: 12,
     backgroundColor: '#25262B',
   },
   verticalHotelMainInfo: {
     flex: 1,
-    gap: 4,
+    gap: 5,
   },
   verticalHotelTitleLine: {
     flexDirection: 'row',
@@ -5938,7 +7696,7 @@ const styles = StyleSheet.create({
   },
   verticalHotelTitle: {
     color: '#F2EFE8',
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: '800',
     letterSpacing: 0.3,
   },
@@ -5949,13 +7707,13 @@ const styles = StyleSheet.create({
   },
   verticalHotelLocation: {
     color: '#A5A39D',
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '500',
   },
   verticalHotelDesc: {
     color: '#807E78',
-    fontSize: 11.5,
-    lineHeight: 16,
+    fontSize: 12.5,
+    lineHeight: 18,
     marginTop: 2,
   },
   paymentStatusBar: {
@@ -6042,17 +7800,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: '#1C1D21',
-    borderRadius: 10,
-    padding: 12,
+    borderRadius: 12,
+    padding: 14,
     borderWidth: 1,
     borderColor: '#2A2B31',
-    gap: 12,
+    gap: 14,
     flexWrap: 'wrap',
   },
   itemThumb: {
-    width: 60,
-    height: 60,
-    borderRadius: 8,
+    width: 72,
+    height: 72,
+    borderRadius: 10,
+    backgroundColor: '#25262B',
   },
   tableInfoCol: {
     flex: 1,
@@ -6066,17 +7825,18 @@ const styles = StyleSheet.create({
   },
   tableItemTitle: {
     color: '#F2EFE8',
-    fontSize: 13.5,
+    fontSize: 15,
     fontWeight: '800',
   },
   tablePrice: {
     color: '#C5A46D',
-    fontSize: 12,
+    fontSize: 13.5,
     fontWeight: '800',
   },
   tableItemSub: {
     color: '#A5A39D',
-    fontSize: 11,
+    fontSize: 12.5,
+    lineHeight: 18,
   },
   hotelPmRow: {
     flexDirection: 'row',
@@ -6214,7 +7974,7 @@ const styles = StyleSheet.create({
   },
   pmHotelsCol: {
     width: '100%',
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    backgroundColor: '#1C1D21',
     borderRadius: 12,
     borderWidth: 1,
     borderColor: '#2A2B31',
@@ -6368,7 +8128,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    backgroundColor: 'rgba(15, 23, 42, 0.85)',
+    backgroundColor: '#1C1D21',
     borderRadius: 12,
     padding: 14,
     borderWidth: 1,
@@ -6465,7 +8225,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 14,
-    backgroundColor: 'rgba(15, 23, 42, 0.75)',
+    backgroundColor: '#1C1D21',
     padding: 12,
     borderRadius: 10,
     borderWidth: 1,
@@ -6557,7 +8317,7 @@ const styles = StyleSheet.create({
     color: '#A5A39D',
   },
   customAddCard: {
-    backgroundColor: 'rgba(15, 23, 42, 0.65)',
+    backgroundColor: '#15161A',
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#2A2B31',
@@ -6769,7 +8529,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 18,
     paddingVertical: 14,
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+    backgroundColor: '#15161A',
     borderBottomWidth: 1,
     borderBottomColor: '#2A2B31',
   },
@@ -6871,7 +8631,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   formInput: {
-    backgroundColor: 'rgba(30, 41, 59, 0.7)',
+    backgroundColor: '#15161A',
     borderRadius: 8,
     borderWidth: 1,
     borderColor: '#2A2B31',
@@ -6897,7 +8657,7 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 8,
-    backgroundColor: 'rgba(30, 41, 59, 0.7)',
+    backgroundColor: '#15161A',
     borderWidth: 1,
     borderColor: '#2A2B31',
     alignItems: 'center',
@@ -6950,7 +8710,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 18,
     paddingVertical: 14,
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+    backgroundColor: '#15161A',
     borderTopWidth: 1,
     borderTopColor: '#2A2B31',
     gap: 12,
@@ -7173,7 +8933,7 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 20,
     borderRadius: 8,
-    backgroundColor: 'rgba(30, 41, 59, 0.9)',
+    backgroundColor: '#25262B',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.2)',
     ...Platform.select({
@@ -7224,7 +8984,7 @@ const styles = StyleSheet.create({
   // 4-Picture Gallery & Upload Section Styles
   // ---------------------------------------------------------------------------
   gallerySectionCard: {
-    backgroundColor: 'rgba(15, 23, 42, 0.9)',
+    backgroundColor: '#1C1D21',
     borderRadius: 12,
     padding: 16,
     borderWidth: 1,
@@ -7287,7 +9047,7 @@ const styles = StyleSheet.create({
     flex: 1,
     minWidth: 180,
     maxWidth: 260,
-    backgroundColor: 'rgba(30, 41, 59, 0.85)',
+    backgroundColor: '#15161A',
     borderRadius: 10,
     padding: 10,
     borderWidth: 1,
@@ -7380,7 +9140,7 @@ const styles = StyleSheet.create({
     minWidth: 180,
     maxWidth: 260,
     height: 190,
-    backgroundColor: 'rgba(15, 23, 42, 0.4)',
+    backgroundColor: '#15161A',
     borderRadius: 10,
     borderWidth: 1.5,
     borderStyle: 'dashed',
@@ -7480,7 +9240,7 @@ const styles = StyleSheet.create({
   // Places & Categories Manager Styles
   // ---------------------------------------------------------------------------
   placesOriginBanner: {
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+    backgroundColor: '#1C1D21',
     borderRadius: 12,
     padding: 16,
     borderWidth: 1,
@@ -7679,7 +9439,7 @@ const styles = StyleSheet.create({
     fontWeight: '800',
   },
   placesEmptyCard: {
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    backgroundColor: '#1C1D21',
     borderRadius: 12,
     padding: 30,
     borderWidth: 1.5,
@@ -7747,19 +9507,19 @@ const styles = StyleSheet.create({
   },
   placeItemCard: {
     flexDirection: 'row',
-    backgroundColor: 'rgba(15, 23, 42, 0.85)',
-    borderRadius: 10,
-    padding: 12,
+    backgroundColor: '#1C1D21',
+    borderRadius: 12,
+    padding: 14,
     borderWidth: 1,
     borderColor: '#2A2B31',
-    gap: 12,
+    gap: 14,
     alignItems: 'center',
     flexWrap: 'wrap',
   },
   placeItemThumb: {
-    width: 72,
-    height: 72,
-    borderRadius: 8,
+    width: 80,
+    height: 80,
+    borderRadius: 10,
     backgroundColor: '#25262B',
   },
   placeItemInfoCol: {
@@ -7775,7 +9535,7 @@ const styles = StyleSheet.create({
   },
   placeItemTitle: {
     color: '#F2EFE8',
-    fontSize: 14,
+    fontSize: 15.5,
     fontWeight: '800',
     flex: 1,
   },
@@ -7787,12 +9547,13 @@ const styles = StyleSheet.create({
   },
   placeItemBadgeText: {
     color: '#C5A46D',
-    fontSize: 10.5,
+    fontSize: 11,
     fontWeight: '800',
   },
   placeItemSubtitle: {
     color: '#A5A39D',
-    fontSize: 11.5,
+    fontSize: 12.5,
+    lineHeight: 17,
   },
   placeItemMetaRow: {
     flexDirection: 'row',
@@ -7963,20 +9724,19 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 6,
-    marginLeft: 14,
     ...Platform.select({
       web: { cursor: 'pointer', transition: 'all 0.15s ease' },
     }),
   },
   headerHotelSwitcherName: {
     color: '#F2EFE8',
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '800',
     letterSpacing: 0.2,
   },
   headerHotelSwitcherSub: {
     color: '#A5A39D',
-    fontSize: 10,
+    fontSize: 10.5,
     fontWeight: '500',
   },
   headerSwitcherCountPill: {
@@ -8015,15 +9775,15 @@ const styles = StyleSheet.create({
   },
 
   tabSectionHeader: {
-    paddingHorizontal: 14,
-    paddingTop: 16,
+    paddingHorizontal: 12,
+    paddingTop: 18,
     paddingBottom: 6,
   },
   tabSectionHeaderText: {
-    color: '#807E78',
-    fontSize: 10,
+    color: '#C5A46D',
+    fontSize: 11,
     fontWeight: '800',
-    letterSpacing: 1.2,
+    letterSpacing: 1.5,
     textTransform: 'uppercase',
   },
 
@@ -8426,11 +10186,11 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   totalComponentsHeroCard: {
-    backgroundColor: 'rgba(22, 26, 41, 0.9)',
+    backgroundColor: '#1C1D21',
     borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(197, 164, 109, 0.25)',
-    padding: 20,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    padding: 22,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -8438,21 +10198,23 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   totalComponentsLabel: {
-    color: '#A5A39D',
-    fontSize: 11,
+    color: '#C5A46D',
+    fontSize: 12,
     fontWeight: '800',
     letterSpacing: 1.2,
     textTransform: 'uppercase',
   },
   totalComponentsNumber: {
-    color: '#C5A46D',
-    fontSize: 38,
+    color: '#F2EFE8',
+    fontSize: 40,
     fontWeight: '900',
-    marginVertical: 2,
+    marginVertical: 4,
   },
   totalComponentsSub: {
     color: '#A5A39D',
-    fontSize: 12.5,
+    fontSize: 13,
+    lineHeight: 19,
+    maxWidth: 520,
   },
   addComponentDirectBtn: {
     backgroundColor: '#C5A46D',
@@ -8526,7 +10288,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.4)',
+    backgroundColor: '#1C1D21',
     borderRadius: 10,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.04)',
@@ -8553,7 +10315,7 @@ const styles = StyleSheet.create({
   activityItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    backgroundColor: '#1C1D21',
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -8881,6 +10643,1552 @@ const styles = StyleSheet.create({
   componentCountBadgeText: {
     color: '#C5A46D',
     fontSize: 10.5,
+    fontWeight: '700',
+  },
+
+  // ---------------------------------------------------------------------------
+  // Stage 2: Refined Dashboard Overview Workspace Styles
+  // ---------------------------------------------------------------------------
+  ovPageContainer: {
+    gap: 18,
+    width: '100%',
+  },
+  ovHeaderBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+    flexWrap: 'wrap',
+    gap: 12,
+    paddingBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2A2B31',
+  },
+  ovHeaderTitleGroup: {
+    flex: 1,
+    minWidth: 240,
+    gap: 4,
+  },
+  ovPageTitle: {
+    color: '#F2EFE8',
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: -0.2,
+  },
+  ovPageSubtitle: {
+    color: '#A5A39D',
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  ovHeaderMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flexWrap: 'wrap',
+  },
+  ovRefreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    ...Platform.select({
+      web: { cursor: 'pointer', transition: 'all 0.15s ease' },
+    }),
+  },
+  ovRefreshBtnText: {
+    color: '#F2EFE8',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+
+  // Top Asymmetric Row: Active Property Context + Footprint
+  ovTopRow: {
+    flexDirection: 'column',
+    gap: 16,
+  },
+  ovTopRowDesktop: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+  },
+  ovPropertyCard: {
+    backgroundColor: '#1C1D21',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    padding: 18,
+    gap: 14,
+  },
+  ovPropertyCardDesktop: {
+    flex: 1.65,
+    minWidth: 0,
+  },
+  ovPropertyTopBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  ovPropertyEyebrowRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  ovSectionEyebrow: {
+    color: '#C5A46D',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+  },
+  ovPropertyIdTag: {
+    color: '#807E78',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  ovPropertyActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  ovSecondaryActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#25262B',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  ovSecondaryActionText: {
+    color: '#F2EFE8',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  ovGoldOutlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(197, 164, 109, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.45)',
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  ovGoldOutlineText: {
+    color: '#C5A46D',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  ovPropertyIdentityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  ovPropertyThumbWrap: {
+    width: 48,
+    height: 48,
+    borderRadius: 10,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+    flexShrink: 0,
+  },
+  ovPropertyThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  ovPropertyName: {
+    color: '#F2EFE8',
+    fontSize: 18,
+    fontWeight: '800',
+    letterSpacing: 0.1,
+  },
+  ovPropertyAddressRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 3,
+  },
+  ovPropertyAddress: {
+    color: '#A5A39D',
+    fontSize: 13,
+    flex: 1,
+  },
+  ovPropertySpecsStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 16,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#2A2B31',
+  },
+  ovSpecChip: {
+    gap: 2,
+  },
+  ovSpecLabel: {
+    color: '#73716B',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  ovSpecValue: {
+    color: '#F2EFE8',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+
+  // Footprint Summary Card (Right side of top row)
+  ovFootprintCard: {
+    backgroundColor: '#1C1D21',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    padding: 18,
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  ovFootprintCardDesktop: {
+    flex: 1,
+    minWidth: 0,
+  },
+  ovFootprintTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  ovFootprintValueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  ovFootprintNumber: {
+    color: '#F2EFE8',
+    fontSize: 34,
+    fontWeight: '800',
+    lineHeight: 38,
+  },
+  ovFootprintSplit: {
+    gap: 2,
+  },
+  ovFootprintSplitLine: {
+    color: '#A5A39D',
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
+  ovFootprintDivider: {
+    height: 1,
+    backgroundColor: '#2A2B31',
+  },
+  ovFootprintMetaRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+    flexWrap: 'wrap',
+  },
+  ovFootprintMetaItem: {
+    gap: 2,
+  },
+  ovFootprintMetaVal: {
+    color: '#F2EFE8',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  ovTextOk: {
+    color: '#4E9F76',
+  },
+  ovTextMuted: {
+    color: '#A5A39D',
+  },
+
+  // Balanced Responsive Metrics Grid (4x2 on large desktop, 2x4 on laptop/tablet, 1-col on narrow mobile)
+  ovMetricsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
+  },
+  ovMetricCard: {
+    backgroundColor: '#1C1D21',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    gap: 6,
+    ...Platform.select({
+      web: { cursor: 'pointer', transition: 'border-color 0.15s ease' },
+    }),
+  },
+  metricCardQuarter: {
+    flexBasis: '23%',
+    flexGrow: 1,
+    maxWidth: '25%',
+  },
+  metricCardHalf: {
+    flexBasis: '47%',
+    flexGrow: 1,
+    maxWidth: '50%',
+  },
+  metricCardFull: {
+    width: '100%',
+  },
+  ovMetricTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  ovMetricLabel: {
+    color: '#A5A39D',
+    fontSize: 12.5,
+    fontWeight: '600',
+    flex: 1,
+  },
+  ovMetricIconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: '#25262B',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  ovMetricValue: {
+    color: '#F2EFE8',
+    fontSize: 24,
+    fontWeight: '800',
+  },
+  ovMetricSub: {
+    color: '#73716B',
+    fontSize: 12,
+  },
+
+  // Asymmetric Lower Workspace
+  ovLowerRow: {
+    flexDirection: 'column',
+    gap: 16,
+  },
+  ovLowerRowDesktop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+  },
+  ovPanel: {
+    backgroundColor: '#1C1D21',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    padding: 18,
+    gap: 12,
+  },
+  ovOperationsCol: {
+    flex: 1.35,
+    minWidth: 0,
+  },
+  ovRightStack: {
+    gap: 16,
+  },
+  ovRightStackDesktop: {
+    flex: 1,
+    minWidth: 0,
+  },
+  ovPanelHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+    flexWrap: 'wrap',
+  },
+  ovPanelTitle: {
+    color: '#F2EFE8',
+    fontSize: 15.5,
+    fontWeight: '800',
+  },
+  ovPanelSub: {
+    color: '#807E78',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  ovTextLinkBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  ovTextLinkText: {
+    color: '#C5A46D',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+
+  // Operations Overview List Rows
+  ovOpsList: {
+    marginTop: 2,
+  },
+  ovOpsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2A2B31',
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  ovListRowLast: {
+    borderBottomWidth: 0,
+    paddingBottom: 2,
+  },
+  ovOpsIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 8,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  ovOpsTitle: {
+    color: '#F2EFE8',
+    fontSize: 13.5,
+    fontWeight: '700',
+  },
+  ovOpsDetail: {
+    color: '#A5A39D',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  ovOpsRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  ovOpsStatusBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  ovOpsStatusReady: {
+    backgroundColor: 'rgba(78, 159, 118, 0.1)',
+    borderColor: 'rgba(78, 159, 118, 0.28)',
+  },
+  ovOpsStatusNeutral: {
+    backgroundColor: '#25262B',
+    borderColor: '#2A2B31',
+  },
+  ovOpsStatusText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+
+  // Quick Management Compact Action List
+  ovQuickList: {
+    marginTop: 2,
+  },
+  ovQuickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2A2B31',
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  ovQuickIconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 7,
+    backgroundColor: 'rgba(197, 164, 109, 0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  ovQuickTitle: {
+    color: '#F2EFE8',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  ovQuickSub: {
+    color: '#807E78',
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+
+  // Compact Session Activity
+  ovActivityHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  ovActivityEmptyCompact: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#15161A',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+  },
+  ovActivityEmptyTitle: {
+    color: '#F2EFE8',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  ovActivityEmptySub: {
+    color: '#807E78',
+    fontSize: 11.5,
+    marginTop: 1,
+  },
+
+  // Stage 3: Hotels Directory Enhancements & Fallback-Free Thumbnail Placeholder
+  hdPrimaryAddBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: '#C5A46D',
+    borderRadius: 9,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  hdPrimaryAddBtnText: {
+    color: '#101114',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  hdThumbPlaceholder: {
+    width: 68,
+    height: 68,
+    borderRadius: 10,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // Stage 3: Structured 6-Section Hotel Add/Edit Modal
+  hmModalContainer: {
+    maxWidth: 720,
+    width: '94%',
+    maxHeight: '92%',
+  },
+  hmFormContent: {
+    paddingBottom: 28,
+    overflow: 'visible',
+  },
+  hmRoot: {
+    gap: 14,
+    overflow: 'visible',
+  },
+  hmErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(212, 106, 106, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.38)',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  hmErrorText: {
+    color: '#F2B8B5',
+    fontSize: 12.5,
+    fontWeight: '600',
+    flex: 1,
+  },
+  hmFetchingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: 'rgba(197, 164, 109, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.3)',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  hmFetchingText: {
+    color: '#C5A46D',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  hmOverwriteBanner: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.45)',
+    borderRadius: 10,
+    padding: 12,
+    gap: 10,
+  },
+  hmOverwriteInfo: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  hmOverwriteTitle: {
+    color: '#F2EFE8',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  hmOverwriteSub: {
+    color: '#A5A39D',
+    fontSize: 12,
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  hmOverwriteActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  hmOverwriteKeepBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    backgroundColor: '#1C1D21',
+  },
+  hmOverwriteKeepText: {
+    color: '#A5A39D',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  hmOverwriteApplyBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#C5A46D',
+  },
+  hmOverwriteApplyText: {
+    color: '#101114',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  hmSectionCard: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    padding: 14,
+  },
+  hmIdentitySection: {
+    zIndex: 3000,
+    overflow: 'visible',
+  },
+  hmSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    marginBottom: 12,
+  },
+  hmSectionStepBadge: {
+    width: 26,
+    height: 26,
+    borderRadius: 7,
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  hmSectionStepText: {
+    color: '#C5A46D',
+    fontSize: 11,
+    fontWeight: '800',
+  },
+  hmSectionTitle: {
+    color: '#F2EFE8',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  hmSectionSub: {
+    color: '#807E78',
+    fontSize: 11.5,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  hmAutocompleteWrap: {
+    position: 'relative',
+    zIndex: 3500,
+  },
+  hmProviderMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+    backgroundColor: 'rgba(91, 185, 140, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(91, 185, 140, 0.25)',
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    alignSelf: 'flex-start',
+  },
+  hmProviderMetaText: {
+    color: '#5BB98C',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  hmGpsBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(91, 185, 140, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(91, 185, 140, 0.28)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  hmGpsBadgeText: {
+    color: '#5BB98C',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  hmFieldLabel: {
+    color: '#A5A39D',
+    fontSize: 11.5,
+    fontWeight: '600',
+    marginBottom: 6,
+  },
+  hmInput: {
+    backgroundColor: '#101114',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 9,
+    color: '#F2EFE8',
+    fontSize: 13,
+  },
+  hmGridRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 10,
+  },
+  hmGridCol: {
+    flex: 1,
+    minWidth: 180,
+  },
+  hmImageAddRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  hmAddImageBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#C5A46D',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  hmAddImageBtnText: {
+    color: '#101114',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  hmUploadFileBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    ...Platform.select({
+      web: { cursor: 'pointer' },
+    }),
+  },
+  hmUploadFileBtnText: {
+    color: '#C5A46D',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  hmEmptyGallery: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#2A2B31',
+    backgroundColor: '#101114',
+  },
+  hmEmptyGalleryText: {
+    color: '#807E78',
+    fontSize: 12,
+    flex: 1,
+  },
+  hmGalleryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 12,
+  },
+  hmGalleryThumbWrap: {
+    width: 96,
+    height: 74,
+    borderRadius: 8,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    backgroundColor: '#101114',
+    position: 'relative',
+  },
+  hmGalleryThumb: {
+    width: '100%',
+    height: '100%',
+  },
+  hmPrimaryImgTag: {
+    position: 'absolute',
+    bottom: 4,
+    left: 4,
+    backgroundColor: 'rgba(16, 17, 20, 0.88)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.5)',
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  hmPrimaryImgTagText: {
+    color: '#C5A46D',
+    fontSize: 9.5,
+    fontWeight: '700',
+  },
+  hmRemoveImgBtn: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(16, 17, 20, 0.85)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  // Stage 4: Nearby Places & Categories Refinement Styles
+  npHeaderBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  npHeaderTitleCol: {
+    flex: 1,
+    minWidth: 240,
+  },
+  npHeaderIconWrap: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  npHeaderActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  npPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#C5A46D',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npPrimaryBtnText: {
+    color: '#101114',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  npSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.38)',
+    borderRadius: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npSecondaryBtnText: {
+    color: '#C5A46D',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  npContextBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  npContextLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    flex: 1,
+    minWidth: 230,
+  },
+  npContextIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  npContextTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  npContextHotelName: {
+    color: '#F2EFE8',
+    fontSize: 14,
+    fontWeight: '700',
+    maxWidth: 320,
+  },
+  npGpsPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(78, 159, 118, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(78, 159, 118, 0.3)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  npGpsPillWarn: {
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+  },
+  npGpsPillText: {
+    color: '#4E9F76',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  npGpsPillTextWarn: {
+    color: '#C5A46D',
+  },
+  npContextMeta: {
+    color: '#807E78',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  npContextRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  npContextActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npContextActionText: {
+    color: '#C5A46D',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  npContextDangerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(212, 106, 106, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.32)',
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npContextDangerText: {
+    color: '#D46A6A',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  npCategoryPanel: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 11,
+    padding: 13,
+    gap: 10,
+  },
+  npCategoryHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  npCategoryLabel: {
+    color: '#A5A39D',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  npCategoryTotalPill: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  npCategoryTotalText: {
+    color: '#807E78',
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  npDeleteCatBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(212, 106, 106, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.3)',
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npDeleteCatBtnText: {
+    color: '#D46A6A',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  npCategoryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  npCatChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npCatChipActive: {
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
+    borderColor: '#C5A46D',
+  },
+  npCatChipText: {
+    color: '#A5A39D',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  npCatChipTextActive: {
+    color: '#F2EFE8',
+    fontWeight: '700',
+  },
+  npCatCount: {
+    backgroundColor: '#232429',
+    borderRadius: 999,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    minWidth: 20,
+    alignItems: 'center',
+  },
+  npCatCountActive: {
+    backgroundColor: '#C5A46D',
+  },
+  npCatCountText: {
+    color: '#807E78',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  npCatCountTextActive: {
+    color: '#101114',
+  },
+  npToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  npSearchBox: {
+    flex: 1,
+    minWidth: 220,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  npSearchInput: {
+    flex: 1,
+    color: '#F2EFE8',
+    fontSize: 13,
+    paddingVertical: 2,
+    ...Platform.select({ web: { outlineStyle: 'none' } }),
+  },
+  npSearchClearBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#232429',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  npResultsMetaPill: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+  },
+  npResultsMetaText: {
+    color: '#A5A39D',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  npLoadingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: 'rgba(197, 164, 109, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.3)',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  npLoadingText: {
+    color: '#C5A46D',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  npErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(212, 106, 106, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.38)',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  npErrorText: {
+    color: '#F2B8B5',
+    fontSize: 12.5,
+    fontWeight: '600',
+    flex: 1,
+  },
+  npErrorRetryBtn: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.45)',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  npErrorRetryText: {
+    color: '#F2B8B5',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  npEmptyCard: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    paddingVertical: 30,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    gap: 8,
+  },
+  npEmptyIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  npEmptyTitle: {
+    color: '#F2EFE8',
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  npEmptySub: {
+    color: '#807E78',
+    fontSize: 12.5,
+    textAlign: 'center',
+    maxWidth: 440,
+    lineHeight: 18,
+  },
+  npEmptyActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 8,
+  },
+  npListCol: {
+    gap: 8,
+  },
+  npPlaceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 11,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+  npPlaceThumb: {
+    width: 54,
+    height: 54,
+    borderRadius: 9,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+  },
+  npPlaceThumbPlaceholder: {
+    width: 54,
+    height: 54,
+    borderRadius: 9,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  npPlaceInfo: {
+    flex: 1,
+    minWidth: 210,
+    gap: 4,
+  },
+  npPlaceTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  npPlaceTitle: {
+    color: '#F2EFE8',
+    fontSize: 14.5,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  npPlaceBadgesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  npCatTagPill: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  npCatTagText: {
+    color: '#A5A39D',
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  npRatingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  npRatingText: {
+    color: '#C5A46D',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  npCoordsBadge: {
+    backgroundColor: 'rgba(78, 159, 118, 0.12)',
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  npCoordsBadgeMissing: {
+    backgroundColor: 'rgba(128, 126, 120, 0.14)',
+  },
+  npCoordsText: {
+    color: '#4E9F76',
+    fontSize: 10.5,
+    fontWeight: '600',
+    fontFamily: Platform.OS === 'web' ? 'monospace' : undefined,
+  },
+  npCoordsTextMissing: {
+    color: '#807E78',
+  },
+  npPlaceSubtitle: {
+    color: '#A5A39D',
+    fontSize: 12,
+  },
+  npPlaceMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  npMetaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: 340,
+  },
+  npMetaText: {
+    color: '#807E78',
+    fontSize: 11.5,
+  },
+  npMetaHighlight: {
+    color: '#C5A46D',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  npIdText: {
+    color: '#6E6C66',
+    fontSize: 10.5,
+    fontFamily: Platform.OS === 'web' ? 'monospace' : undefined,
+  },
+  npPlaceActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  npRowEditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npRowEditText: {
+    color: '#F2EFE8',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  npRowDirBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  npRowDirBtnMuted: {
+    backgroundColor: '#15161A',
+    borderColor: '#2A2B31',
+  },
+  npRowDirText: {
+    color: '#C5A46D',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  npRowDeleteBtn: {
+    backgroundColor: 'rgba(212, 106, 106, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.3)',
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+
+  // Stage 4: Place & Category Modals Styles
+  pmModalContainer: {
+    maxWidth: 680,
+    width: '94%',
+    maxHeight: '92%',
+  },
+  pmFormContent: {
+    padding: 18,
+    gap: 14,
+  },
+  pmCategoryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  pmImagePreviewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 8,
+    backgroundColor: '#101114',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 8,
+    padding: 8,
+  },
+  pmImagePreviewThumb: {
+    width: 48,
+    height: 48,
+    borderRadius: 6,
+  },
+  pmImagePreviewNote: {
+    color: '#A5A39D',
+    fontSize: 12,
+    flex: 1,
+  },
+  pmCustomCatBody: {
+    padding: 18,
+    gap: 14,
+  },
+  pmIconPickerGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 4,
+  },
+  pmIconChoiceBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  pmIconChoiceBtnActive: {
+    backgroundColor: 'rgba(197, 164, 109, 0.16)',
+    borderColor: '#C5A46D',
+  },
+  pmConfirmDangerBadge: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: 'rgba(212, 106, 106, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pmConfirmMessage: {
+    color: '#A5A39D',
+    fontSize: 13.5,
+    lineHeight: 20,
+  },
+  pmConfirmDeleteBtn: {
+    backgroundColor: '#D46A6A',
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  pmConfirmDeleteBtnText: {
+    color: '#101114',
+    fontSize: 13,
     fontWeight: '700',
   },
 });

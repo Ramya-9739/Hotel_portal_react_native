@@ -22,7 +22,7 @@ import {
   Platform,
   Linking,
 } from 'react-native';
-import { getDirectionsUrl, safeVal } from '../data/hotelsData';
+import { getDirectionsUrl, safeVal, openMapLink, getEntityDistanceLabel } from '../data/hotelsData';
 
 export default function SimpleShoppingList({
   title = '🛍️ SHOPPING MALLS & SILK BAZAARS',
@@ -92,7 +92,7 @@ export default function SimpleShoppingList({
             const websiteUrl = item.websiteUrl || item.link;
             const imgSrc = item.imageLink || item.image || item.imageUrl || 'https://images.unsplash.com/photo-1519567241046-7f570eee3ce6?w=600&q=80';
             const categoryTag = (item.tag || item.category || 'SHOPPING MALL').toUpperCase();
-            const distanceText = item.distance || item.hotelDistance || item.location || 'Nearby';
+            const distanceText = getEntityDistanceLabel(hotel, item, item.distance || item.hotelDistance);
 
             return (
               <TouchableOpacity
@@ -127,9 +127,11 @@ export default function SimpleShoppingList({
                     {safeVal(item.subtitle || item.description, 'Premier retail experience')}
                   </Text>
 
-                  <Text style={styles.distanceText} numberOfLines={1}>
-                    {distanceText}
-                  </Text>
+                  {distanceText ? (
+                    <Text style={styles.distanceText} numberOfLines={1}>
+                      📍 {distanceText}
+                    </Text>
+                  ) : null}
                 </View>
 
                 {/* Right Action: Get Directions */}

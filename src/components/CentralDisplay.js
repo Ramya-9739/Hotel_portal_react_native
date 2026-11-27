@@ -20,20 +20,6 @@ import {
 import InteractiveHotelMap from './InteractiveHotelMap';
 import { getDirectionsToHotelUrl, openMapLink } from '../data/hotelsData';
 
-const ORIGINAL_HOTEL_PHOTOS = [
-  'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=1200&q=85',
-  'https://images.unsplash.com/photo-1582719508461-905c673771fd?w=1200&q=85',
-  'https://images.unsplash.com/photo-1542314831-068cd1dbfeeb?w=1200&q=85',
-  'https://images.unsplash.com/photo-1571896349842-33c89424de2d?w=1200&q=85',
-];
-
-const PHOTO_LABELS = [
-  'Grand Resort Entrance & Serene Pool',
-  'Executive Suite Bedroom',
-  'Courtyard Patio',
-  'Sunset Garden Terrace & Lounge',
-];
-
 export default function CentralDisplay({
   hotel,
   component,
@@ -42,17 +28,17 @@ export default function CentralDisplay({
 }) {
   const activeHotel = hotel || {
     name: 'Selected Hotel',
-    subtitle: 'Luxury Accommodation & Guest Services',
+    subtitle: 'Accommodation & Guest Services',
     brandBadge: 'GUEST CONCIERGE PORTAL',
     city: '',
-    address: 'Luxury Boutique Accommodation & Residences',
+    address: 'Boutique Accommodation & Residences',
     latitude: null,
     longitude: null,
-    rating: 5.0,
+    rating: null,
     pricePerNight: '',
     googleMapsUrl: '',
-    images: ORIGINAL_HOTEL_PHOTOS,
-    imageCaptions: PHOTO_LABELS,
+    images: [],
+    imageCaptions: [],
   };
 
   const { width } = useWindowDimensions();
@@ -66,35 +52,31 @@ export default function CentralDisplay({
         }
       : {};
 
-  // Dynamic gallery based on hotel with absolute fallback
+  // Genuine gallery based on hotel records from MongoDB
   const rawGallery =
     activeHotel.images && activeHotel.images.length > 0
       ? activeHotel.images
       : activeHotel.imageObjects && activeHotel.imageObjects.length > 0
-      ? activeHotel.imageObjects.map((img) => img.url).filter(Boolean)
+      ? activeHotel.imageObjects.map((img) => (typeof img === 'object' && img?.url ? img.url : img)).filter(Boolean)
       : activeHotel.imageLink
       ? [activeHotel.imageLink]
       : component?.gallery && component.gallery.length > 0
       ? component.gallery
-      : ORIGINAL_HOTEL_PHOTOS;
+      : [];
 
   const parsedGallery = rawGallery
     .map((item) => (typeof item === 'object' && item?.url ? item.url : item))
-    .map((url) =>
-      url && typeof url === 'string' && (url.includes('693569657') || url.includes('bstatic'))
-        ? ORIGINAL_HOTEL_PHOTOS[0]
-        : url
-    )
-    .filter((url) => url && typeof url === 'string');
+    .filter((url) => url && typeof url === 'string' && url.trim().length > 0);
 
-  const gallery = parsedGallery.length > 0 ? parsedGallery : ORIGINAL_HOTEL_PHOTOS;
+  const gallery = parsedGallery;
+  const hasImages = gallery.length > 0;
 
   const photoCaptions =
     activeHotel.imageCaptions && activeHotel.imageCaptions.length > 0
       ? activeHotel.imageCaptions
       : activeHotel.imageObjects && activeHotel.imageObjects.length > 0
-      ? activeHotel.imageObjects.map((o) => o.caption || o.name || `Photo ID: ${o.id}`)
-      : PHOTO_LABELS;
+      ? activeHotel.imageObjects.map((o) => o.caption || o.name || '').filter(Boolean)
+      : [];
   const [currentImageIndex, setCurrentImageIndex] = useState(0);
 
   // Reset image index when hotel changes
@@ -125,8 +107,8 @@ export default function CentralDisplay({
     openMapLink(url);
   };
 
-  const currentImage = gallery[currentImageIndex] || gallery[0] || ORIGINAL_HOTEL_PHOTOS[0];
-  const photoCaption = photoCaptions[currentImageIndex] || PHOTO_LABELS[0];
+  const currentImage = hasImages ? (gallery[currentImageIndex] || gallery[0]) : null;
+  const photoCaption = photoCaptions[currentImageIndex] || '';
 
   return (
     <View style={styles.container}>
@@ -160,16 +142,20 @@ export default function CentralDisplay({
             <Text style={styles.directionsHeaderBtnText}>🧭 Directions ↗</Text>
           </TouchableOpacity>
 
-          {/* Quick Rate Pill */}
-          <TouchableOpacity
-            style={styles.ratePill}
-            onPress={handleHotelClick}
-            activeOpacity={0.8}
-          >
-            <Text style={styles.ratePillText} numberOfLines={1}>
-              ★ {activeHotel.rating || 4.95} · From {activeHotel.pricePerNight || '₹8,500 / night'}
-            </Text>
-          </TouchableOpacity>
+          {/* Quick Rate Pill - only display when genuine rating or price exists */}
+          {(activeHotel.rating != null || Boolean(activeHotel.pricePerNight)) && (
+            <TouchableOpacity
+              style={styles.ratePill}
+              onPress={handleHotelClick}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.ratePillText} numberOfLines={1}>
+                {activeHotel.rating != null ? `★ ${activeHotel.rating}` : ''}
+                {activeHotel.rating != null && Boolean(activeHotel.pricePerNight) ? ' · ' : ''}
+                {Boolean(activeHotel.pricePerNight) ? `From ${activeHotel.pricePerNight}` : ''}
+              </Text>
+            </TouchableOpacity>
+          )}
         </View>
       </View>
 
@@ -188,60 +174,100 @@ export default function CentralDisplay({
           accessibilityLabel="Click to register and book stay"
           {...hoverHandlers}
         >
-          <ImageBackground
-            key={`${activeHotel.id || activeHotel.name}-${currentImageIndex}`}
-            source={{ uri: currentImage }}
-            style={styles.heroImage}
-            imageStyle={styles.heroImageStyle}
-            resizeMode="cover"
-          >
-            {/* Top Row: Hotel Brand Pill + Slideshow Counter */}
-            <View style={styles.imageOverlayTop}>
-              <View style={styles.hotelBrandPill}>
-                <Text style={styles.hotelBrandPillIcon}>✦</Text>
-                <Text style={styles.hotelBrandPillText}>{activeHotel.name}</Text>
+          {hasImages ? (
+            <ImageBackground
+              key={`${activeHotel.id || activeHotel.name}-${currentImageIndex}`}
+              source={{ uri: currentImage }}
+              style={styles.heroImage}
+              imageStyle={styles.heroImageStyle}
+              resizeMode="cover"
+            >
+              {/* Top Row: Hotel Brand Pill + Slideshow Counter */}
+              <View style={styles.imageOverlayTop}>
+                <View style={styles.hotelBrandPill}>
+                  <Text style={styles.hotelBrandPillIcon}>✦</Text>
+                  <Text style={styles.hotelBrandPillText}>{activeHotel.name}</Text>
+                </View>
+                {gallery.length > 1 && (
+                  <View style={styles.slideCounterBadge}>
+                    <Text style={styles.slideCounterText}>
+                      {currentImageIndex + 1} / {gallery.length}
+                    </Text>
+                  </View>
+                )}
               </View>
-              <View style={styles.slideCounterBadge}>
-                <Text style={styles.slideCounterText}>
-                  {currentImageIndex + 1} / {gallery.length}
-                </Text>
-              </View>
-            </View>
 
-            {/* Bottom Row: Photo Caption, Pagination Dots & Reserve CTA */}
-            <View style={styles.imageOverlayBottom}>
-              <View style={styles.captionWrap}>
-                <Text style={styles.captionText}>{photoCaption}</Text>
-                <View style={styles.dotsContainer}>
-                  {gallery.map((_, idx) => (
-                    <TouchableOpacity
-                      key={`dot-${idx}`}
-                      activeOpacity={0.7}
-                      onPress={(e) => {
-                        e.stopPropagation && e.stopPropagation();
-                        setCurrentImageIndex(idx);
-                      }}
-                      style={[
-                        styles.paginationDot,
-                        currentImageIndex === idx && styles.paginationDotActive,
-                      ]}
-                    />
-                  ))}
+              {/* Bottom Row: Photo Caption, Pagination Dots & Reserve CTA */}
+              <View style={styles.imageOverlayBottom}>
+                <View style={styles.captionWrap}>
+                  {Boolean(photoCaption) && <Text style={styles.captionText}>{photoCaption}</Text>}
+                  {gallery.length > 1 && (
+                    <View style={styles.dotsContainer}>
+                      {gallery.map((_, idx) => (
+                        <TouchableOpacity
+                          key={`dot-${idx}`}
+                          activeOpacity={0.7}
+                          onPress={(e) => {
+                            e.stopPropagation && e.stopPropagation();
+                            setCurrentImageIndex(idx);
+                          }}
+                          style={[
+                            styles.paginationDot,
+                            currentImageIndex === idx && styles.paginationDotActive,
+                          ]}
+                        />
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                <TouchableOpacity
+                  style={styles.registerBookingPill}
+                  onPress={(e) => {
+                    e.stopPropagation && e.stopPropagation();
+                    handleHotelClick();
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.registerBookingPillText}>Reserve Suite ↗</Text>
+                </TouchableOpacity>
+              </View>
+            </ImageBackground>
+          ) : (
+            <View style={[styles.heroImage, styles.placeholderHero]}>
+              {/* Top Row: Hotel Brand Pill */}
+              <View style={styles.imageOverlayTop}>
+                <View style={styles.hotelBrandPill}>
+                  <Text style={styles.hotelBrandPillIcon}>✦</Text>
+                  <Text style={styles.hotelBrandPillText}>{activeHotel.name || 'HOTEL RESIDENCE'}</Text>
                 </View>
               </View>
 
-              <TouchableOpacity
-                style={styles.registerBookingPill}
-                onPress={(e) => {
-                  e.stopPropagation && e.stopPropagation();
-                  handleHotelClick();
-                }}
-                activeOpacity={0.85}
-              >
-                <Text style={styles.registerBookingPillText}>Reserve Suite ↗</Text>
-              </TouchableOpacity>
+              {/* Centered Neutral Placeholder Content */}
+              <View style={styles.placeholderCenter}>
+                <Text style={styles.placeholderIcon}>🏨</Text>
+                <Text style={styles.placeholderTitle}>{activeHotel.name || 'Hotel Property'}</Text>
+                <Text style={styles.placeholderSub}>
+                  Photographs will appear once published by hotel management.
+                </Text>
+              </View>
+
+              {/* Bottom Row: Reserve CTA */}
+              <View style={styles.imageOverlayBottom}>
+                <View style={styles.captionWrap} />
+                <TouchableOpacity
+                  style={styles.registerBookingPill}
+                  onPress={(e) => {
+                    e.stopPropagation && e.stopPropagation();
+                    handleHotelClick();
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.registerBookingPillText}>Reserve Suite ↗</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </ImageBackground>
+          )}
         </TouchableOpacity>
 
         {/* RIGHT SIDE: Interactive Map with direct Google Maps launch from Hotel Coordinates */}
@@ -554,5 +580,35 @@ const styles = StyleSheet.create({
     height: 220,
     minHeight: 180,
     marginTop: 8,
+  },
+  placeholderHero: {
+    backgroundColor: '#161820',
+    borderRadius: 9,
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  placeholderCenter: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    gap: 4,
+  },
+  placeholderIcon: {
+    fontSize: 26,
+    marginBottom: 4,
+  },
+  placeholderTitle: {
+    color: '#F8F6F0',
+    fontSize: 12,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  placeholderSub: {
+    color: '#94A3B8',
+    fontSize: 10,
+    textAlign: 'center',
+    maxWidth: 220,
+    lineHeight: 14,
   },
 });

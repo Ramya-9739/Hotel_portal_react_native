@@ -204,7 +204,7 @@ export class DisplayComponent {
       likes: json.likes,
       shortDescription: json.shortDescription || json.short_description || json.description || json.subtitle || json.subTitle || '',
       componentType: json.componentTypeId !== undefined ? json.componentTypeId : (json.componentType !== undefined ? json.componentType : json.component_type),
-      customerRatings: json.customerRatings !== undefined ? json.customerRatings : (json.rating !== undefined ? json.rating : 4.8),
+      customerRatings: json.customerRatings !== undefined ? json.customerRatings : (json.rating !== undefined ? json.rating : null),
       priority: json.priority !== undefined ? json.priority : 0,
       externalUrl: json.externalUrl || json.external_url || json.url || json.website || json.link || '',
       timing: json.timing || json.timings || json.hours || '',

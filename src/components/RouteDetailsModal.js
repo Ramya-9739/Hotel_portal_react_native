@@ -18,7 +18,7 @@ import {
   Platform,
   Linking,
 } from 'react-native';
-import { getDirectionsUrl, openMapLink } from '../data/hotelsData';
+import { getDirectionsUrl, openMapLink, getEntityDistanceLabel } from '../data/hotelsData';
 
 export const HOTEL_START = {
   name: 'Hotel Porch',
@@ -79,8 +79,8 @@ export default function RouteDetailsModal({
 }) {
   if (!item) return null;
 
-  const rawDistance = item.distance || item.hotelDistance || item.location || '2.4 km';
-  const cleanDistance = String(rawDistance).replace('📍', '').replace('from Hotel', '').trim();
+  const rawDistance = item.distance || item.hotelDistance || '';
+  const cleanDistance = getEntityDistanceLabel(hotel, item, rawDistance) || '';
 
   // Compute Google Maps Directions URL dynamically using active hotel coordinates/address as origin
   const googleMapsDirectionsUrl = getDirectionsUrl(hotel, item);
@@ -99,16 +99,18 @@ export default function RouteDetailsModal({
   };
 
   const handleCall = () => {
-    const phone = item.contactPhone || item.phone || '+91 821 241 5500';
-    Linking.openURL(`tel:${phone.replace(/[^0-9+]/g, '')}`).catch((err) => console.error('Error calling:', err));
+    const phone = item.contactPhone || item.phone || hotel?.contactNumber;
+    if (phone) {
+      Linking.openURL(`tel:${phone.replace(/[^0-9+]/g, '')}`).catch((err) => console.error('Error calling:', err));
+    }
   };
 
   const routeSteps = getRouteDirections(item, hotel);
 
-  // Compute travel times
-  const driveTime = item.driveTime || (cleanDistance.includes('0.') ? '2 mins' : cleanDistance.includes('1.') ? '4 mins' : '12 mins');
-  const autoTime = cleanDistance.includes('0.') ? '3 mins' : cleanDistance.includes('1.') ? '6 mins' : '16 mins';
-  const walkTime = item.walkTime || (cleanDistance.includes('0.2') ? '2 mins' : cleanDistance.includes('0.3') ? '3 mins' : cleanDistance.includes('0.6') ? '7 mins' : '25 mins');
+  // Genuine travel times if provided in records
+  const driveTime = item.driveTime || '';
+  const autoTime = item.autoTime || '';
+  const walkTime = item.walkTime || '';
 
   return (
     <Modal
@@ -167,9 +169,11 @@ export default function RouteDetailsModal({
             <View style={styles.routeCard}>
               <View style={styles.routeHeader}>
                 <Text style={styles.routeHeaderTitle}>START ➔ ENDING POINT NAVIGATION</Text>
-                <View style={styles.distancePill}>
-                  <Text style={styles.distancePillText}>📍 {cleanDistance}</Text>
-                </View>
+                {cleanDistance ? (
+                  <View style={styles.distancePill}>
+                    <Text style={styles.distancePillText}>📍 {cleanDistance}</Text>
+                  </View>
+                ) : null}
               </View>
 
               {/* Point A: Starting Point */}
@@ -191,18 +195,30 @@ export default function RouteDetailsModal({
               <View style={styles.connectingLineRow}>
                 <View style={styles.connectingVerticalLine} />
                 <View style={styles.travelTimesGroup}>
-                  <View style={styles.travelChip}>
-                    <Text style={styles.travelChipIcon}>🚗</Text>
-                    <Text style={styles.travelChipText}>Drive: ~{driveTime}</Text>
-                  </View>
-                  <View style={styles.travelChip}>
-                    <Text style={styles.travelChipIcon}>🛺</Text>
-                    <Text style={styles.travelChipText}>Auto: ~{autoTime}</Text>
-                  </View>
-                  <View style={styles.travelChip}>
-                    <Text style={styles.travelChipIcon}>🚶</Text>
-                    <Text style={styles.travelChipText}>Walk: ~{walkTime}</Text>
-                  </View>
+                  {driveTime ? (
+                    <View style={styles.travelChip}>
+                      <Text style={styles.travelChipIcon}>🚗</Text>
+                      <Text style={styles.travelChipText}>Drive: ~{driveTime}</Text>
+                    </View>
+                  ) : null}
+                  {autoTime ? (
+                    <View style={styles.travelChip}>
+                      <Text style={styles.travelChipIcon}>🛺</Text>
+                      <Text style={styles.travelChipText}>Auto: ~{autoTime}</Text>
+                    </View>
+                  ) : null}
+                  {walkTime ? (
+                    <View style={styles.travelChip}>
+                      <Text style={styles.travelChipIcon}>🚶</Text>
+                      <Text style={styles.travelChipText}>Walk: ~{walkTime}</Text>
+                    </View>
+                  ) : null}
+                  {!driveTime && !autoTime && !walkTime ? (
+                    <View style={styles.travelChip}>
+                      <Text style={styles.travelChipIcon}>🧭</Text>
+                      <Text style={styles.travelChipText}>Live GPS Navigation</Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
 

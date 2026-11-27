@@ -27,7 +27,7 @@ import {
 
 import { apiService } from '../services/apiService';
 import { HOTEL_START } from '../components/RouteDetailsModal';
-import { getDirectionsUrl } from '../data/hotelsData';
+import { getDirectionsUrl, getEntityDistanceLabel } from '../data/hotelsData';
 import { activeHotelService } from '../services/activeHotelService';
 
 export default function GymListScreen({
@@ -426,12 +426,12 @@ function CompactGymCard({
         }
       : {};
 
-  const cleanDistance = (gym.distance || gym.hotelDistance || '2.0 km')
+  const cleanDistance = (getEntityDistanceLabel(hotel, gym, gym.distance || gym.hotelDistance) || '')
     .replace('📍', '')
     .replace('from Hotel', '')
     .trim();
-  const driveTime = gym.driveTime || '6 mins drive';
-  const walkTime = gym.walkTime || '20 mins walk';
+  const driveTime = gym.driveTime || null;
+  const walkTime = gym.walkTime || null;
   const shortDesc = gym.shortDescription || gym.fullDescription || '';
   const facilities = Array.isArray(gym.services) ? gym.services.slice(0, 3).join(' • ') : '';
 
@@ -464,9 +464,11 @@ function CompactGymCard({
             <Text style={styles.gymTagText}>{gym.tag}</Text>
           </View>
         )}
-        <View style={styles.imageDistanceBadge}>
-          <Text style={styles.imageDistanceText}>📍 {cleanDistance}</Text>
-        </View>
+        {cleanDistance ? (
+          <View style={styles.imageDistanceBadge}>
+            <Text style={styles.imageDistanceText}>📍 {cleanDistance}</Text>
+          </View>
+        ) : null}
       </View>
 
       {/* 2. Right Information Body */}
@@ -505,12 +507,16 @@ function CompactGymCard({
           <View style={styles.metricPill}>
             <Text style={styles.metricPillText}>⭐ {Number(gym.rating || 4.8).toFixed(1)}</Text>
           </View>
-          <View style={[styles.metricPill, styles.metricPillHighlight]}>
-            <Text style={styles.metricPillTextHighlight}>🚗 {driveTime}</Text>
-          </View>
-          <View style={styles.metricPill}>
-            <Text style={styles.metricPillText}>🚶 {walkTime}</Text>
-          </View>
+          {driveTime ? (
+            <View style={[styles.metricPill, styles.metricPillHighlight]}>
+              <Text style={styles.metricPillTextHighlight}>🚗 {driveTime}</Text>
+            </View>
+          ) : null}
+          {walkTime ? (
+            <View style={styles.metricPill}>
+              <Text style={styles.metricPillText}>🚶 {walkTime}</Text>
+            </View>
+          ) : null}
           {gym.timings && (
             <View style={styles.metricPill}>
               <Text style={styles.metricPillText}>⏰ {gym.timings.split(',')[0].replace('(Sun: 6:00 AM - 1:00 PM)', '')}</Text>
@@ -521,7 +527,7 @@ function CompactGymCard({
         {/* Row 4: Address & Facilities inline */}
         <View style={styles.addressAndFacilitiesRow}>
           <Text style={styles.addressText} numberOfLines={1}>
-            📍 {gym.address || gym.location || 'Near Hotel'}
+            {gym.address || gym.location ? `📍 ${gym.address || gym.location}` : '📍 Local Area'}
             {facilities ? `   ✦   ${facilities}` : ''}
           </Text>
         </View>

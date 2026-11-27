@@ -120,13 +120,16 @@ export function getEntityFullAddress(entity, fallbackCity = '') {
  * Fallback: https://www.google.com/maps/search/?api=1&query=ENCODED_ADDRESS
  */
 export function getHotelLocationUrl(hotel) {
-  if (!hotel) return 'https://www.google.com/maps/search/?api=1&query=Hotel';
+  if (!hotel) return null;
   const coords = extractEntityCoordinates(hotel);
   if (coords.isValid) {
     return `https://www.google.com/maps/search/?api=1&query=${coords.lat},${coords.lng}`;
   }
   const addr = getEntityFullAddress(hotel);
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr || hotel.name || 'Hotel')}`;
+  if (addr && addr !== 'Location') {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(addr)}`;
+  }
+  return null;
 }
 
 /**
@@ -135,25 +138,77 @@ export function getHotelLocationUrl(hotel) {
  * Fallback: https://www.google.com/maps/dir/?api=1&destination=ENCODED_ADDRESS
  */
 export function getDirectionsToHotelUrl(hotel) {
-  if (!hotel) return 'https://www.google.com/maps';
+  if (!hotel) return null;
   const coords = extractEntityCoordinates(hotel);
   if (coords.isValid) {
-    return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}`;
+    return `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}&travelmode=driving`;
   }
   const addr = getEntityFullAddress(hotel);
-  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(addr || hotel.name || 'Hotel')}`;
+  if (addr && addr !== 'Location') {
+    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(addr)}&travelmode=driving`;
+  }
+  return null;
+}
+
+/**
+ * Calculates genuine straight-line distance (in kilometers) between two entities using Haversine formula.
+ * Returns null if either entity lacks valid coordinates.
+ */
+export function calculateStraightLineDistanceKm(originEntity, destEntity) {
+  const oCoords = extractEntityCoordinates(originEntity);
+  const dCoords = extractEntityCoordinates(destEntity);
+  if (!oCoords.isValid || !dCoords.isValid) return null;
+  const lat1 = oCoords.lat;
+  const lng1 = oCoords.lng;
+  const lat2 = dCoords.lat;
+  const lng2 = dCoords.lng;
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLng = ((lng2 - lng1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLng / 2) ** 2;
+  const km = R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return isNaN(km) ? null : parseFloat(km.toFixed(1));
+}
+
+/**
+ * Returns formatted distance label clearly distinguishing straight-line calculation from stored distance.
+ * Returns null if distance cannot be computed or verified.
+ */
+export function getEntityDistanceLabel(originEntity, destEntity, storedDistance = null) {
+  // If stored distance is genuine and not a fabricated placeholder string
+  if (
+    storedDistance &&
+    typeof storedDistance === 'string' &&
+    storedDistance.trim() &&
+    !storedDistance.toLowerCase().includes('near hotel') &&
+    !storedDistance.toLowerCase().includes('local area') &&
+    storedDistance.toLowerCase() !== 'nearby'
+  ) {
+    return storedDistance;
+  }
+
+  const km = calculateStraightLineDistanceKm(originEntity, destEntity);
+  if (km != null) {
+    return `${km} km (straight-line)`;
+  }
+
+  return null;
 }
 
 /**
  * Generates Google Maps driving directions URL from active hotel to a destination venue.
- * ORIGIN: Active Hotel latitude,longitude OR stored address.
- * DESTINATION: Venue latitude,longitude OR stored address.
- * NEVER hardcodes coordinates. Validates coordinate sensible distance.
+ * ORIGIN: Active Hotel latitude,longitude OR genuine stored address.
+ * DESTINATION: Venue latitude,longitude OR genuine stored address.
+ * Never invents coordinates or default destinations.
  */
 export function getDirectionsUrl(hotel, place) {
   if (!hotel && !place) return null;
 
-  // 1. Resolve Origin
+  // 1. Resolve Origin from active hotel
   let originParam = '';
   if (hotel) {
     const oCoords = extractEntityCoordinates(hotel);
@@ -161,7 +216,9 @@ export function getDirectionsUrl(hotel, place) {
       originParam = `${oCoords.lat},${oCoords.lng}`;
     } else {
       const oAddr = getEntityFullAddress(hotel);
-      originParam = encodeURIComponent(oAddr || hotel.name || 'Hotel');
+      if (oAddr && oAddr !== 'Location') {
+        originParam = encodeURIComponent(oAddr);
+      }
     }
   }
 
@@ -169,36 +226,33 @@ export function getDirectionsUrl(hotel, place) {
   if (!place) {
     return originParam
       ? `https://www.google.com/maps/search/?api=1&query=${originParam}`
-      : 'https://www.google.com/maps';
+      : null;
   }
 
   let destParam = '';
   const dCoords = extractEntityCoordinates(place);
-  const oCoords = hotel ? extractEntityCoordinates(hotel) : { isValid: false };
 
-  // Sanity check: If both coordinates exist and are physically separated by > 3 degrees (~330km),
-  // they may belong to mismatched test presets. If so, fall back to place title + address + city
-  let coordsSensible = dCoords.isValid;
-  if (coordsSensible && oCoords.isValid) {
-    const latDiff = Math.abs(dCoords.lat - oCoords.lat);
-    const lngDiff = Math.abs(dCoords.lng - oCoords.lng);
-    if (latDiff > 3.0 || lngDiff > 3.0) {
-      coordsSensible = false;
+  if (dCoords.isValid) {
+    destParam = `${dCoords.lat},${dCoords.lng}`;
+  } else {
+    const dAddr = getEntityFullAddress(place, place?.city || '');
+    if (dAddr && dAddr !== 'Location') {
+      destParam = encodeURIComponent(dAddr);
+    } else if (place.title || place.name) {
+      destParam = encodeURIComponent(place.title || place.name);
     }
   }
 
-  if (coordsSensible) {
-    destParam = `${dCoords.lat},${dCoords.lng}`;
-  } else {
-    const dAddr = getEntityFullAddress(place, hotel?.city);
-    destParam = encodeURIComponent(dAddr || place.title || place.name || 'Destination');
+  // If no destination coordinate or address could be resolved, do not generate a fabricated destination
+  if (!destParam) {
+    return null;
   }
 
   if (originParam && destParam) {
     return `https://www.google.com/maps/dir/?api=1&origin=${originParam}&destination=${destParam}&travelmode=driving`;
   }
 
-  return `https://www.google.com/maps/dir/?api=1&destination=${destParam}`;
+  return `https://www.google.com/maps/dir/?api=1&destination=${destParam}&travelmode=driving`;
 }
 
 // Universal alias

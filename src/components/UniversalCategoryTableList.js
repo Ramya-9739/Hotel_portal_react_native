@@ -29,7 +29,7 @@ import {
   Linking,
   useWindowDimensions,
 } from 'react-native';
-import { getDirectionsUrl, safeVal } from '../data/hotelsData';
+import { getDirectionsUrl, safeVal, getEntityDistanceLabel } from '../data/hotelsData';
 import { activeHotelService } from '../services/activeHotelService';
 import { authService } from '../services/authService';
 import { getCategoryTheme } from '../theme/categoryThemes';
@@ -138,12 +138,13 @@ export function extractRowData(item, category, hotel, customTheme) {
 
   // 3. WELLNESS & GYMS — Sir's Schema: Location, Facilities, Timings, Emergency First Aid, Rating
   if (cat.includes('gym')) {
+    const dist = getEntityDistanceLabel(currentHotel, item, item.hotelDistance || item.distance);
     return {
       title,
       subtitle,
       categoryBadge: safeVal(item.category || item.tag, 'WELLNESS & GYM'),
       col1Label: 'Location & Distance',
-      col1Value: safeVal(item.hotelDistance || item.distance || item.location, 'Near Hotel'),
+      col1Value: [item.location || item.address, dist].filter(Boolean).join(' · ') || (hotel?.city || 'Local Area'),
       col2Label: 'Equipment / Facilities',
       col2Value: Array.isArray(item.services) ? item.services.join(' • ') : safeVal(item.services || item.facilities || item.offer, 'Cardio & Strength Training'),
       col3Label: 'Timings / Hours',
@@ -202,6 +203,7 @@ export function extractRowData(item, category, hotel, customTheme) {
 
   // 6. EXPRESS TAKEAWAY — Sir's Schema: Cuisine, Prep Time, Hours, Readiness Status, Rating
   if (cat.includes('takeaway')) {
+    const dist = getEntityDistanceLabel(currentHotel, item, item.distance || item.hotelDistance);
     return {
       title,
       subtitle,
@@ -209,7 +211,7 @@ export function extractRowData(item, category, hotel, customTheme) {
       col1Label: 'Cuisine',
       col1Value: safeVal(item.cuisine || item.category || item.tag, 'Fresh Packaging'),
       col2Label: 'Distance & Prep Time',
-      col2Value: `${safeVal(item.distance || item.location, 'Near Hotel')}${item.timing || item.takeawayTime ? ` · ${item.timing || item.takeawayTime}` : ''}`,
+      col2Value: [dist || item.location, item.timing || item.takeawayTime].filter(Boolean).join(' · ') || 'Takeaway Service',
       col3Label: 'Counter Operating Hours',
       col3Value: safeVal(item.hours || item.timings, 'Operating Hours'),
       col4Label: 'Order Readiness',
@@ -223,12 +225,13 @@ export function extractRowData(item, category, hotel, customTheme) {
 
   // 7. BEAUTY & PARLOUR / SPA — Sir's Schema: Location, Services, Hours, Slot Availability, Rating
   if (cat.includes('parlour') || cat.includes('beauty') || cat.includes('salon') || cat.includes('spa')) {
+    const dist = getEntityDistanceLabel(currentHotel, item, item.distance || item.hotelDistance);
     return {
       title,
       subtitle,
       categoryBadge: safeVal(item.tag, 'BEAUTY & SPA'),
       col1Label: 'Location & Distance',
-      col1Value: `${safeVal(item.location || item.address, 'Near Hotel')}${item.distance ? ` · ${item.distance}` : ''}`,
+      col1Value: [item.location || item.address, dist].filter(Boolean).join(' · ') || (hotel?.city || 'Local Area'),
       col2Label: 'Services & Care',
       col2Value: safeVal(item.additionalInfo || item.services, 'Therapy & Salon Care'),
       col3Label: 'Therapy & Session Hours',
@@ -244,12 +247,13 @@ export function extractRowData(item, category, hotel, customTheme) {
 
   // 8. 24/7 ATMS & BANKING — Sir's Schema: Location, Bank Network, Hours, Cash/Guard Availability, Surcharge
   if (cat.includes('atm') || cat.includes('bank')) {
+    const dist = getEntityDistanceLabel(currentHotel, item, item.distance || item.hotelDistance);
     return {
       title,
       subtitle,
       categoryBadge: safeVal(item.tag, '24/7 ATM'),
       col1Label: 'Location & Distance',
-      col1Value: `${safeVal(item.location || item.address, 'Near Hotel')}${item.distance ? ` · ${item.distance}` : ''}`,
+      col1Value: [item.location || item.address, dist].filter(Boolean).join(' · ') || (hotel?.city || 'Local Area'),
       col2Label: 'Bank Network & Cards',
       col2Value: safeVal(item.bank || item.network || item.title, 'National & International Cards'),
       col3Label: 'Operating Hours',
@@ -265,12 +269,13 @@ export function extractRowData(item, category, hotel, customTheme) {
 
   // 9. SHOPPING MALLS — Sir's Schema: Place & Distance, Category & Brands, Hours, Store Details, Rating
   if (cat.includes('shop')) {
+    const dist = getEntityDistanceLabel(currentHotel, item, item.distance || item.hotelDistance);
     return {
       title,
       subtitle,
       categoryBadge: safeVal(item.tag || item.category, 'SHOPPING & MALLS'),
       col1Label: 'Place & Distance',
-      col1Value: safeVal(item.distance || item.hotelDistance || item.location, 'Near Hotel'),
+      col1Value: [item.location || item.address, dist].filter(Boolean).join(' · ') || (hotel?.city || 'Local Area'),
       col2Label: 'Category & Brands',
       col2Value: safeVal(item.mallType || item.category, 'Retail & Dining'),
       col3Label: 'Timings / Hours',

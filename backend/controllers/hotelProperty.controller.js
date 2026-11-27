@@ -420,67 +420,262 @@ const reject = async (req, res) => {
 };
 
 
+// ---------------------------------------------------------------------------
+// OpenStreetMap Nominatim + Komoot Photon Discovery Helpers (No API Key Needed)
+// ---------------------------------------------------------------------------
+const DISCOVER_CACHE_TTL_MS = 60 * 1000;
+const DISCOVER_CACHE_MAX = 100;
+const discoverCache = new Map();
+let lastNominatimCallMs = 0;
+
+const LODGING_TYPE_SET = new Set([
+  "hotel",
+  "resort",
+  "motel",
+  "guest_house",
+  "hostel",
+  "chalet",
+  "apartment",
+  "lodging",
+]);
+
+const GENERIC_QUERY_STOPWORDS = new Set([
+  "hotel",
+  "hotels",
+  "resort",
+  "resorts",
+  "inn",
+  "suites",
+  "suite",
+  "the",
+  "and",
+  "at",
+  "in",
+  "by",
+  "of",
+]);
+
+const LODGING_KEYWORD_RE = /\b(hotel|hotels|resort|resorts|palace|inn|suites|lodge|residency|motel|hostel|hilton|marriott|taj|oberoi|hyatt|radisson|sheraton|itc|novotel|ibis|accor|leela|lalit|trident|vivanta|four seasons|ritz)\b/i;
+
+function scoreExternalHotel(candidate, rawQuery) {
+  const cleanQuery = String(rawQuery || "").trim().toLowerCase();
+  const tokens = cleanQuery
+    .split(/[^a-z0-9]+/i)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !GENERIC_QUERY_STOPWORDS.has(t));
+
+  const nameLower = String(candidate.name || "").toLowerCase();
+  const haystack = [
+    candidate.name,
+    candidate.address,
+    candidate.city,
+    candidate.state,
+    candidate.country,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  let tokenMatches = 0;
+  for (const tok of tokens) {
+    if (haystack.includes(tok)) tokenMatches += 1;
+  }
+
+  // Reject unrelated results when the user provided distinctive keywords that don't match at all
+  if (tokens.length > 0 && tokenMatches === 0) {
+    return -1;
+  }
+
+  const osmType = String(candidate.osmType || "").toLowerCase();
+  const osmClass = String(candidate.osmClass || "").toLowerCase();
+  const tourismTag = String(candidate.tourismTag || "").toLowerCase();
+
+  let score = 0;
+  if (LODGING_TYPE_SET.has(osmType) || LODGING_TYPE_SET.has(tourismTag)) score += 100;
+  if (osmClass === "tourism") score += 60;
+  if (LODGING_KEYWORD_RE.test(nameLower)) score += 50;
+  if (tokens.length > 0) score += Math.round((tokenMatches / tokens.length) * 80);
+  if (nameLower === cleanQuery) score += 80;
+  else if (nameLower.startsWith(cleanQuery)) score += 45;
+  else if (nameLower.includes(cleanQuery)) score += 25;
+
+  return score;
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 7000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (!res.ok || !ct.includes("json")) {
+      return { ok: false, status: res.status, data: null };
+    }
+    const data = await res.json();
+    return { ok: true, status: res.status, data };
+  } catch (err) {
+    return { ok: false, status: 0, error: err.message, data: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function queryNominatimHotels(searchParam, maxLimit) {
+  const now = Date.now();
+  const waitMs = Math.max(0, 1100 - (now - lastNominatimCallMs));
+  if (waitMs > 0) {
+    await new Promise((r) => setTimeout(r, waitMs));
+  }
+  lastNominatimCallMs = Date.now();
+
+  const osmQuery = LODGING_KEYWORD_RE.test(searchParam) ? searchParam : `${searchParam} hotel`;
+  const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(osmQuery)}&format=json&addressdetails=1&extratags=1&limit=10`;
+  const res = await fetchJsonWithTimeout(url, {
+    headers: {
+      "User-Agent": "ConciergeHotelPortal/1.0 (+hotel-discovery-directory)",
+      Accept: "application/json",
+    },
+  });
+
+  if (!res.ok || !Array.isArray(res.data)) {
+    return { ok: false, results: [] };
+  }
+
+  const mapped = res.data.map((item) => {
+    const addr = item.address || {};
+    const tags = item.extratags || {};
+    const rawName =
+      item.name ||
+      (item.display_name ? item.display_name.split(",")[0].trim() : searchParam);
+    const city =
+      addr.city || addr.town || addr.village || addr.state_district || addr.county || "";
+    const state = addr.state || "";
+    const country = addr.country || "";
+    const postalCode = addr.postcode || "";
+    const streetAddr = [addr.house_number, addr.road, addr.suburb || addr.neighbourhood]
+      .filter(Boolean)
+      .join(", ");
+    const formattedAddr = streetAddr
+      ? [streetAddr, city, state, postalCode, country].filter(Boolean).join(", ")
+      : item.display_name || [city, state, country].filter(Boolean).join(", ");
+
+    return {
+      placeId: `osm-${item.place_id || item.osm_id}`,
+      name: rawName,
+      address: formattedAddr,
+      city,
+      state,
+      country,
+      postalCode,
+      latitude: item.lat ? parseFloat(item.lat) : null,
+      longitude: item.lon ? parseFloat(item.lon) : null,
+      rating: null,
+      userRatingCount: null,
+      photoUrl: null,
+      photos: [],
+      websiteUrl: tags.website || tags["contact:website"] || tags.url || null,
+      phone: tags.phone || tags["contact:phone"] || null,
+      source: "osm_nominatim",
+      osmClass: item.class || "",
+      osmType: item.type || "",
+      tourismTag: tags.tourism || "",
+    };
+  });
+
+  const scored = mapped
+    .map((c) => ({ c, score: scoreExternalHotel(c, searchParam) }))
+    .filter((entry) => entry.score >= 0)
+    .sort((a, b) => b.score - a.score);
+
+  const lodgingPreferred = scored.filter((entry) => entry.score >= 25);
+  const picked = (lodgingPreferred.length > 0 ? lodgingPreferred : scored)
+    .slice(0, maxLimit)
+    .map((entry) => {
+      const { osmClass, osmType, tourismTag, ...clean } = entry.c;
+      return clean;
+    });
+
+  return { ok: true, provider: "osm_nominatim", results: picked };
+}
+
+async function queryPhotonHotels(searchParam, maxLimit) {
+  const osmQuery = LODGING_KEYWORD_RE.test(searchParam) ? searchParam : `${searchParam} hotel`;
+  const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(osmQuery)}&limit=10`;
+  const res = await fetchJsonWithTimeout(url, {
+    headers: { Accept: "application/json" },
+  });
+
+  if (!res.ok || !res.data || !Array.isArray(res.data.features)) {
+    return { ok: false, results: [] };
+  }
+
+  const mapped = res.data.features.map((f, idx) => {
+    const p = f.properties || {};
+    const coords = f.geometry && f.geometry.coordinates;
+    const name = p.name || searchParam;
+    const streetAddr = [p.housenumber, p.street].filter(Boolean).join(" ");
+    const city = p.city || p.locality || p.district || p.county || "";
+    const state = p.state || "";
+    const country = p.country || "";
+    const postalCode = p.postcode || "";
+    const formattedAddr = [streetAddr, city, state, postalCode, country]
+      .filter(Boolean)
+      .join(", ");
+
+    return {
+      placeId: `photon-${p.osm_id || idx}`,
+      name,
+      address: formattedAddr || [city, state, country].filter(Boolean).join(", "),
+      city,
+      state,
+      country,
+      postalCode,
+      latitude: coords && coords[1] != null ? Number(coords[1]) : null,
+      longitude: coords && coords[0] != null ? Number(coords[0]) : null,
+      rating: null,
+      userRatingCount: null,
+      photoUrl: null,
+      photos: [],
+      websiteUrl: null,
+      phone: null,
+      source: "photon_komoot",
+      osmClass: p.osm_key || "",
+      osmType: p.osm_value || "",
+      tourismTag: p.osm_key === "tourism" ? p.osm_value : "",
+    };
+  });
+
+  const scored = mapped
+    .map((c) => ({ c, score: scoreExternalHotel(c, searchParam) }))
+    .filter((entry) => entry.score >= 0)
+    .sort((a, b) => b.score - a.score);
+
+  const lodgingPreferred = scored.filter((entry) => entry.score >= 25);
+  const picked = (lodgingPreferred.length > 0 ? lodgingPreferred : scored)
+    .slice(0, maxLimit)
+    .map((entry) => {
+      const { osmClass, osmType, tourismTag, ...clean } = entry.c;
+      return clean;
+    });
+
+  return { ok: true, provider: "photon_komoot", results: picked };
+}
+
 // GET /api/hotel-properties/discover?q=...&limit=8
-// Discovers real hotels worldwide via Google Places API (New)
+// Discovers real hotels worldwide via Google Places API (New) when configured,
+// or via OpenStreetMap Nominatim + Komoot Photon fallback without requiring paid keys.
 const discover = async (req, res) => {
   try {
     const { q, query, limit = 8 } = req.query;
     const searchParam = (q || query || "").trim();
 
     if (searchParam.length < 2) {
-      return sendSuccess(res, { configured: true, results: [] });
-    }
-
-    const apiKey = (process.env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_MAPS_API_KEY || "").trim();
-    if (!apiKey || apiKey.startsWith("dummy") || apiKey.startsWith("your_")) {
-      return sendSuccess(res, {
-        configured: false,
-        message: "Google Places API key is not configured in backend/.env (GOOGLE_PLACES_API_KEY). To discover external hotels (e.g. Taj, Marriott, Hyatt), please add your valid Google Places API key to backend/.env.",
-        results: [],
-      });
+      return sendSuccess(res, { configured: true, googleConfigured: false, provider: "none", results: [] });
     }
 
     const maxLimit = Math.min(Math.max(parseInt(limit, 10) || 8, 1), 20);
-    const googleEndpoint = "https://places.googleapis.com/v1/places:searchText";
-    const fieldMask = [
-      "places.id",
-      "places.displayName",
-      "places.formattedAddress",
-      "places.location",
-      "places.rating",
-      "places.userRatingCount",
-      "places.photos",
-      "places.types",
-      "places.internationalPhoneNumber",
-      "places.websiteUri",
-    ].join(",");
-
-    const response = await fetch(googleEndpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": apiKey,
-        "X-Goog-FieldMask": fieldMask,
-      },
-      body: JSON.stringify({
-        textQuery: `${searchParam} hotel`,
-        maxResultCount: maxLimit,
-      }),
-    });
-
-    if (!response.ok) {
-      const errJson = await response.json().catch(() => ({}));
-      const errMsg = errJson.error?.message || `Google Places API returned status ${response.status}`;
-      return sendSuccess(res, {
-        configured: true,
-        error: errMsg,
-        message: `Google Places API Error: ${errMsg}`,
-        results: [],
-      });
-    }
-
-    const data = await response.json();
-    const rawPlaces = data.places || [];
+    const apiKey = (process.env.GOOGLE_PLACES_API_KEY || process.env.GOOGLE_MAPS_API_KEY || "").trim();
+    const hasGoogleKey = !!(apiKey && !apiKey.startsWith("dummy") && !apiKey.startsWith("your_"));
 
     // Query registered hotels to prevent duplicate registrations
     const registeredHotels = await HotelProperty.find({}).lean();
@@ -491,39 +686,158 @@ const discover = async (req, res) => {
       registeredHotels.map((h) => String(h.hotelPropertyId || "").trim())
     );
 
-    const formatted = rawPlaces.map((p) => {
-      const name = p.displayName?.text || "Unknown Hotel";
-      const address = p.formattedAddress || "";
-      const addressParts = address.split(",");
-      const city = addressParts.length >= 3 ? addressParts[addressParts.length - 3].trim() : (addressParts[0] || "");
-      const photoRef = p.photos && p.photos.length > 0 ? p.photos[0].name : null;
-      const photoProxyUrl = photoRef ? `/api/hotel-properties/place-photo?ref=${encodeURIComponent(photoRef)}` : null;
+    if (hasGoogleKey) {
+      const googleEndpoint = "https://places.googleapis.com/v1/places:searchText";
+      const fieldMask = [
+        "places.id",
+        "places.displayName",
+        "places.formattedAddress",
+        "places.location",
+        "places.rating",
+        "places.userRatingCount",
+        "places.photos",
+        "places.types",
+        "places.internationalPhoneNumber",
+        "places.websiteUri",
+      ].join(",");
 
-      const normName = name.toLowerCase().trim();
-      const isAlreadyRegistered = registeredNameSet.has(normName) || registeredIdSet.has(p.id);
+      const response = await fetch(googleEndpoint, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Goog-Api-Key": apiKey,
+          "X-Goog-FieldMask": fieldMask,
+        },
+        body: JSON.stringify({
+          textQuery: `${searchParam} hotel`,
+          maxResultCount: maxLimit,
+        }),
+      });
 
-      return {
-        placeId: p.id,
-        name: name,
-        address: address,
-        city: city,
-        latitude: p.location?.latitude || null,
-        longitude: p.location?.longitude || null,
-        rating: p.rating || null,
-        userRatingCount: p.userRatingCount || null,
-        photoUrl: photoProxyUrl,
-        photos: (p.photos || []).slice(0, 8).map((ph) => `/api/hotel-properties/place-photo?ref=${encodeURIComponent(ph.name)}`),
-        websiteUrl: p.websiteUri || null,
-        phone: p.internationalPhoneNumber || null,
-        source: "google_places",
-        isRegistered: isAlreadyRegistered,
-      };
-    });
+      if (response.ok) {
+        const data = await response.json();
+        const rawPlaces = data.places || [];
+        const formatted = rawPlaces.map((p) => {
+          const name = p.displayName?.text || "Unknown Hotel";
+          const address = p.formattedAddress || "";
+          const addressParts = address.split(",");
+          const city = addressParts.length >= 3 ? addressParts[addressParts.length - 3].trim() : (addressParts[0] || "");
+          const photoRef = p.photos && p.photos.length > 0 ? p.photos[0].name : null;
+          const photoProxyUrl = photoRef ? `/api/hotel-properties/place-photo?ref=${encodeURIComponent(photoRef)}` : null;
+
+          const normName = name.toLowerCase().trim();
+          const isAlreadyRegistered = registeredNameSet.has(normName) || registeredIdSet.has(p.id);
+
+          return {
+            placeId: p.id,
+            name,
+            address,
+            city,
+            latitude: p.location?.latitude || null,
+            longitude: p.location?.longitude || null,
+            rating: p.rating || null,
+            userRatingCount: p.userRatingCount || null,
+            photoUrl: photoProxyUrl,
+            photos: (p.photos || []).slice(0, 8).map((ph) => `/api/hotel-properties/place-photo?ref=${encodeURIComponent(ph.name)}`),
+            websiteUrl: p.websiteUri || null,
+            phone: p.internationalPhoneNumber || null,
+            source: "google_places",
+            isRegistered: isAlreadyRegistered,
+          };
+        });
+
+        return sendSuccess(res, {
+          configured: true,
+          googleConfigured: true,
+          provider: "google_places",
+          message: `Discovered ${formatted.length} hotels via Google Places API`,
+          results: formatted,
+        });
+      }
+    }
+
+    // Fallback: OpenStreetMap Nominatim (server-side with compliant User-Agent) -> Komoot Photon
+    const cacheKey = `${searchParam.toLowerCase()}::${maxLimit}`;
+    const cached = discoverCache.get(cacheKey);
+    if (cached && Date.now() - cached.ts < DISCOVER_CACHE_TTL_MS) {
+      const flagged = cached.results.map((item) => ({
+        ...item,
+        isRegistered:
+          registeredNameSet.has(String(item.name || "").toLowerCase().trim()) ||
+          registeredIdSet.has(String(item.placeId || "").trim()),
+      }));
+      return sendSuccess(res, {
+        configured: true,
+        googleConfigured: false,
+        provider: cached.provider,
+        message: cached.message,
+        results: flagged,
+      });
+    }
+
+    let providerUsed = "none";
+    let discovered = [];
+    let anyProviderReachable = false;
+
+    const nomRes = await queryNominatimHotels(searchParam, maxLimit);
+    if (nomRes.ok) {
+      anyProviderReachable = true;
+      if (nomRes.results.length > 0) {
+        providerUsed = "osm_nominatim";
+        discovered = nomRes.results;
+      }
+    }
+
+    if (discovered.length === 0) {
+      const phoRes = await queryPhotonHotels(searchParam, maxLimit);
+      if (phoRes.ok) {
+        anyProviderReachable = true;
+        if (phoRes.results.length > 0) {
+          providerUsed = "photon_komoot";
+          discovered = phoRes.results;
+        } else if (providerUsed === "none") {
+          providerUsed = "photon_komoot";
+        }
+      } else if (nomRes.ok && providerUsed === "none") {
+        providerUsed = "osm_nominatim";
+      }
+    }
+
+    if (!anyProviderReachable) {
+      return sendSuccess(res, {
+        configured: false,
+        googleConfigured: false,
+        provider: "none",
+        error: "External hotel search providers could not be reached",
+        message: "External hotel discovery is temporarily unavailable. You can still enter hotel details manually.",
+        results: [],
+      });
+    }
+
+    const message =
+      providerUsed === "osm_nominatim"
+        ? `Discovered ${discovered.length} lodging matches via OpenStreetMap Nominatim`
+        : `Discovered ${discovered.length} lodging matches via Komoot Photon`;
+
+    if (discoverCache.size >= DISCOVER_CACHE_MAX) {
+      const oldestKey = discoverCache.keys().next().value;
+      discoverCache.delete(oldestKey);
+    }
+    discoverCache.set(cacheKey, { ts: Date.now(), provider: providerUsed, message, results: discovered });
+
+    const withRegisteredFlag = discovered.map((item) => ({
+      ...item,
+      isRegistered:
+        registeredNameSet.has(String(item.name || "").toLowerCase().trim()) ||
+        registeredIdSet.has(String(item.placeId || "").trim()),
+    }));
 
     sendSuccess(res, {
       configured: true,
-      message: `Discovered ${formatted.length} hotels via Google Places API`,
-      results: formatted,
+      googleConfigured: false,
+      provider: providerUsed,
+      message,
+      results: withRegisteredFlag,
     });
   } catch (err) {
     sendError(res, err.message);

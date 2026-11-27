@@ -33,9 +33,10 @@ export const TRANSLATIONS = {
     quadrantBottom: 'DINING, ATMS, POOLS & PARLOUR',
 
     // Weather & Ambience Bar
-    weatherSunny: 'Pleasant & Sunny 26°C',
-    weatherBreeze: 'Gentle Evening Breeze',
-    sunsetAt: 'Sunset at 6:45 PM',
+    weatherUnavailable: 'Weather data unavailable',
+    weatherSunny: 'Sunny',
+    weatherBreeze: 'Gentle Breeze',
+    sunsetAt: 'Sunset',
     recommendationMorning: 'Morning: Enjoy artisanal breakfast at the hotel or scenic morning walks.',
     recommendationAfternoon: 'Afternoon: Explore premier shopping destinations and local craft ateliers.',
     recommendationEvening: 'Evening: Stroll through illuminated evening landmarks and city squares.',
@@ -72,9 +73,10 @@ export const TRANSLATIONS = {
     quadrantBottom: 'रेस्तरां, एटीएम, पूल व ब्यूटी पार्लर',
 
     // Weather & Ambience Bar
-    weatherSunny: 'सुहाना व धूपदार 26°C',
-    weatherBreeze: 'सुखद ठंडी हवा',
-    sunsetAt: 'सूर्यास्त शाम 6:45 बजे',
+    weatherUnavailable: 'मौसम की जानकारी उपलब्ध नहीं है',
+    weatherSunny: 'धूपदार',
+    weatherBreeze: 'सुखद हवा',
+    sunsetAt: 'सूर्यास्त',
     recommendationMorning: 'सुबह की पसंद: होटल में ताजा नाश्ते का आनंद लें या सुबह की सैर करें।',
     recommendationAfternoon: 'दोपहर की पसंद: स्थानीय शॉपिंग मॉल एवं बाजारों में खरीदारी करें।',
     recommendationEvening: 'शाम की पसंद: दर्शनीय स्थलों और फव्वारों की रोशनी देखें।',
@@ -111,9 +113,10 @@ export const TRANSLATIONS = {
     quadrantBottom: 'المطاعم، الصراف الآلي، المسابح والسبا',
 
     // Weather & Ambience Bar
-    weatherSunny: 'مشمس ولطيف 26°م',
-    weatherBreeze: 'نسيم عليل ومنعش',
-    sunsetAt: 'غروب الشمس 6:45 مساءً',
+    weatherUnavailable: 'بيانات الطقس غير متوفرة',
+    weatherSunny: 'مشمس',
+    weatherBreeze: 'نسيم عليل',
+    sunsetAt: 'غروب الشمس',
     recommendationMorning: 'خيار الصباح: إفطار شهي في الفندق وجولة صباحية منعشة.',
     recommendationAfternoon: 'خيار الظهيرة: تسوق في أشهر المراكز التجارية والأسواق.',
     recommendationEvening: 'خيار الغروب: الاستمتاع بإضاءة المعالم والساحات المسائية.',
@@ -150,9 +153,10 @@ export const TRANSLATIONS = {
     quadrantBottom: 'RESTAURANTS, DAB, PISCINES & SALONS',
 
     // Weather & Ambience Bar
-    weatherSunny: 'Ensoleillé et Agréable 26°C',
-    weatherBreeze: 'Brise Douce et Agréable',
-    sunsetAt: 'Coucher du Soleil à 18h45',
+    weatherUnavailable: 'Données météo indisponibles',
+    weatherSunny: 'Ensoleillé',
+    weatherBreeze: 'Brise Douce',
+    sunsetAt: 'Coucher du Soleil',
     recommendationMorning: 'Matinée: Petit-déjeuner artisanal à l’hôtel ou promenade matinale.',
     recommendationAfternoon: 'Après-midi: Découvrez les boutiques de luxe et centres commerciaux.',
     recommendationEvening: 'Soirée: Admirez les monuments illuminés et places animées.',
@@ -189,9 +193,10 @@ export const TRANSLATIONS = {
     quadrantBottom: 'RESTAURANTES, CAJEROS, PISCINAS & SALONES',
 
     // Weather & Ambience Bar
-    weatherSunny: 'Soleado y Agradable 26°C',
-    weatherBreeze: 'Brisa Suave y Fresca',
-    sunsetAt: 'Puesta del Sol a las 18:45',
+    weatherUnavailable: 'Datos meteorológicos no disponibles',
+    weatherSunny: 'Soleado',
+    weatherBreeze: 'Brisa Suave',
+    sunsetAt: 'Puesta del Sol',
     recommendationMorning: 'Mañana: Desayuno artesanal en el hotel o paseo matutino panorámico.',
     recommendationAfternoon: 'Tarde: Explore boutiques de diseño y centros comerciales destacados.',
     recommendationEvening: 'Atardecer: Disfrute de los monumentos iluminados y plazas.',

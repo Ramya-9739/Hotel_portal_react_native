@@ -18,6 +18,8 @@ import {
 } from 'react-native';
 import { authService } from '../services/authService';
 import { activeHotelService } from '../services/activeHotelService';
+import LucideIcon from '../components/LucideIcon';
+import { LUXURY_THEME } from '../theme/luxuryTheme';
 
 export default function AdminLoginScreen({
   initialRole = 'clientadmin',
@@ -261,7 +263,7 @@ export default function AdminLoginScreen({
                 activeOpacity={0.8}
                 style={styles.backButton}
               >
-                <Text style={styles.backButtonIcon}>←</Text>
+                <LucideIcon name="arrow-left" size={13} color="#E2C082" />
                 <Text style={styles.backButtonText}>Guest Portal</Text>
               </TouchableOpacity>
             ) : <View />}
@@ -280,7 +282,7 @@ export default function AdminLoginScreen({
               {/* Header Crest & Title */}
               <View style={styles.headerBlock}>
                 <View style={[styles.crestCircle, isSuper && styles.crestCircleSuper]}>
-                  <Text style={styles.crestIcon}>✦</Text>
+                  <LucideIcon name={isSuper ? "shield" : "hotel"} size={22} color={isSuper ? "#818CF8" : "#C5A46D"} />
                 </View>
                 <Text style={styles.hotelBrandName} numberOfLines={1}>{brandTitle}</Text>
                 <Text style={styles.portalTitle}>
@@ -300,7 +302,7 @@ export default function AdminLoginScreen({
                     onPress={() => handleRoleChange('superadmin')}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.roleTabIcon}>◈</Text>
+                    <LucideIcon name="shield" size={13} color={isSuper ? "#818CF8" : "#94A3B8"} />
                     <Text style={[styles.roleTabLabel, isSuper && styles.roleTabLabelActive]}>
                       Super Admin
                     </Text>
@@ -311,7 +313,7 @@ export default function AdminLoginScreen({
                     onPress={() => handleRoleChange('clientadmin')}
                     activeOpacity={0.8}
                   >
-                    <Text style={styles.roleTabIcon}>◈</Text>
+                    <LucideIcon name="hotel" size={13} color={!isSuper ? "#C5A46D" : "#94A3B8"} />
                     <Text style={[styles.roleTabLabel, !isSuper && styles.roleTabLabelActive]}>
                       Hotel Admin
                     </Text>
@@ -322,14 +324,14 @@ export default function AdminLoginScreen({
               {/* Status Banners */}
               {errorMessage ? (
                 <View style={styles.errorBanner}>
-                  <Text style={styles.bannerIcon}>✕</Text>
+                  <LucideIcon name="alert-circle" size={14} color="#D9534F" />
                   <Text style={styles.errorText} numberOfLines={2}>{errorMessage}</Text>
                 </View>
               ) : null}
 
               {successMessage ? (
                 <View style={styles.successBanner}>
-                  <Text style={styles.bannerIcon}>✓</Text>
+                  <LucideIcon name="check" size={14} color="#4E9F76" />
                   <Text style={styles.successText} numberOfLines={1}>{successMessage}</Text>
                 </View>
               ) : null}
@@ -431,7 +433,7 @@ export default function AdminLoginScreen({
                   >
                     {isSuccess ? (
                       <>
-                        <Text style={styles.btnIcon}>✓</Text>
+                        <LucideIcon name="check" size={14} color="#101114" />
                         <Text style={styles.btnText}>Access Granted • Entering Console...</Text>
                       </>
                     ) : isLoading ? (
@@ -474,25 +476,31 @@ export default function AdminLoginScreen({
                       onPress={() => setRegRole('clientadmin')}
                       activeOpacity={0.8}
                     >
-                      <Text style={[styles.regRoleBtnText, regRole === 'clientadmin' && styles.regRoleBtnTextActive]}>
-                        🏨 Hotel Admin
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <LucideIcon name="hotel" size={13} color={regRole === 'clientadmin' ? "#C5A46D" : "#94A3B8"} />
+                        <Text style={[styles.regRoleBtnText, regRole === 'clientadmin' && styles.regRoleBtnTextActive]}>
+                          Hotel Admin
+                        </Text>
+                      </View>
                     </TouchableOpacity>
                     <TouchableOpacity
                       style={[styles.regRoleBtn, regRole === 'superadmin' && styles.regRoleBtnActive]}
                       onPress={() => setRegRole('superadmin')}
                       activeOpacity={0.8}
                     >
-                      <Text style={[styles.regRoleBtnText, regRole === 'superadmin' && styles.regRoleBtnTextActive]}>
-                        🛡️ Super Admin
-                      </Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <LucideIcon name="shield" size={13} color={regRole === 'superadmin' ? "#818CF8" : "#94A3B8"} />
+                        <Text style={[styles.regRoleBtnText, regRole === 'superadmin' && styles.regRoleBtnTextActive]}>
+                          Super Admin
+                        </Text>
+                      </View>
                     </TouchableOpacity>
                   </View>
 
                   <View style={styles.fieldRow}>
                     <Text style={styles.fieldLabel}>New Username *</Text>
                     <View style={styles.inputBox}>
-                      <Text style={styles.inputPrefix}>👤</Text>
+                      <LucideIcon name="user" size={14} color="#64748B" style={styles.inputPrefix} />
                       <TextInput
                         style={styles.textInput}
                         placeholder="e.g. hotel_manager"
@@ -507,7 +515,7 @@ export default function AdminLoginScreen({
                   <View style={styles.fieldRow}>
                     <Text style={styles.fieldLabel}>Password *</Text>
                     <View style={styles.inputBox}>
-                      <Text style={styles.inputPrefix}>🔒</Text>
+                      <LucideIcon name="lock" size={14} color="#64748B" style={styles.inputPrefix} />
                       <TextInput
                         style={styles.textInput}
                         placeholder="Minimum 4 characters"
@@ -522,7 +530,7 @@ export default function AdminLoginScreen({
                   <View style={styles.fieldRow}>
                     <Text style={styles.fieldLabel}>Email Address</Text>
                     <View style={styles.inputBox}>
-                      <Text style={styles.inputPrefix}>✉️</Text>
+                      <LucideIcon name="mail" size={14} color="#64748B" style={styles.inputPrefix} />
                       <TextInput
                         style={styles.textInput}
                         placeholder="manager@hotel.com"
@@ -569,9 +577,12 @@ export default function AdminLoginScreen({
               )}
 
               {/* Micro Security Notice */}
-              <Text style={styles.microSecurityText}>
-                🔒 Verified Bearer Token Auth • Local MongoDB (hotelApiDb)
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: 12 }}>
+                <LucideIcon name="shield-check" size={12} color="#64748B" />
+                <Text style={styles.microSecurityText}>
+                  Verified Bearer Token Auth • Local MongoDB (hotelApiDb)
+                </Text>
+              </View>
             </View>
           </View>
         </View>
@@ -608,7 +619,7 @@ const styles = StyleSheet.create({
     ...Platform.select({
       web: {
         backgroundImage:
-          'radial-gradient(circle at center, rgba(15, 23, 42, 0.72) 0%, rgba(5, 7, 12, 0.95) 100%)',
+          'radial-gradient(circle at center, rgba(28, 29, 33, 0.72) 0%, rgba(16, 17, 20, 0.98) 100%)',
       },
     }),
   },
@@ -679,16 +690,16 @@ const styles = StyleSheet.create({
   loginCard: {
     width: '100%',
     maxWidth: 420,
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+    backgroundColor: '#1C1D21',
     borderRadius: 16,
     borderWidth: 1,
-    borderColor: 'rgba(226, 192, 130, 0.28)',
+    borderColor: 'rgba(197, 164, 109, 0.28)',
     paddingVertical: 18,
     paddingHorizontal: 22,
     ...Platform.select({
       web: {
         boxShadow:
-          '0 20px 50px rgba(0, 0, 0, 0.85), 0 0 35px rgba(99, 102, 241, 0.2), 0 0 14px rgba(226, 192, 130, 0.12)',
+          '0 20px 50px rgba(0, 0, 0, 0.85), 0 0 20px rgba(197, 164, 109, 0.08)',
         backdropFilter: 'blur(16px)',
       },
     }),

@@ -99,19 +99,19 @@ function normalizePlaceFromGoogle(p, hotelLat, hotelLng, category) {
     data5 = p.internationalPhoneNumber || 'Front Desk Assistance';
   } else if (category === 'gym' || category === 'gyms') {
     data1 = p.rating ? `★ ${p.rating}` : 'Fitness Verified';
-    data2 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data2 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data3 = travelTime;
     data4 = openingHours || 'Standard Operating Hours';
     data5 = `${p.userRatingCount || 0} verified reviews`;
   } else if (category === 'pharmacy' || category === 'pharmacies') {
-    data1 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data1 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data2 = openingHours || 'Operating Hours on File';
     data3 = 'Licensed Dispensary';
     data4 = p.rating ? `★ ${p.rating}` : 'Verified Chemist';
     data5 = p.internationalPhoneNumber || 'Doorstep Assistance';
   } else if (category === 'shopping') {
     data1 = p.rating ? `★ ${p.rating}` : 'Retail Complex';
-    data2 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data2 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data3 = openingHours || 'Mall Hours Available';
     data4 = 'Shopping & Retail';
     data5 = p.websiteUri ? 'Official Website Available' : 'Store Directory';
@@ -192,37 +192,37 @@ function normalizePlaceFromOSM(item, hotelLat, hotelLng, category) {
     data5 = phone || 'Front Desk Assistance';
   } else if (catLower.includes('gym')) {
     data1 = tags.sport ? `${tags.sport.toUpperCase()} Fitness` : 'Fitness & Strength';
-    data2 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data2 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data3 = travelTime;
     data4 = openingHours || 'Morning & Evening Sessions';
     data5 = tags.operator || (website ? 'Official Portal' : 'Member Access');
   } else if (catLower.includes('pharm')) {
-    data1 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data1 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data2 = openingHours || 'Daily Pharmacy Hours';
     data3 = tags['opening_hours'] === '24/7' ? '24/7 All-Night Chemist' : 'Licensed Dispensary';
     data4 = 'Prescription Medicines & Care';
     data5 = phone || 'Counter Assistance';
   } else if (catLower.includes('shop')) {
     data1 = tags.shop ? `${tags.shop.toUpperCase()} Center` : 'Retail Destination';
-    data2 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data2 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data3 = openingHours || 'Store Operating Hours';
     data4 = item.type || 'Shopping Destination';
     data5 = website ? 'Website Available' : 'Mall Concierge';
   } else if (catLower.includes('tourist')) {
     data1 = tags.tourism ? `${tags.tourism.toUpperCase()} Landmark` : 'Historic & Cultural Site';
-    data2 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data2 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data3 = openingHours || 'Public Visiting Hours';
     data4 = website ? 'Official Site Available' : 'Heritage Guide';
     data5 = item.address?.city || addressParts[2]?.trim() || 'Visitor Point';
   } else if (catLower.includes('transport')) {
-    data1 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data1 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data2 = travelTime;
     data3 = tags.railway ? 'Railway Station' : (tags.subway === 'yes' ? 'Metro Station' : (tags.station || 'Transit Station'));
     data4 = tags.network || 'Public Transportation Network';
     data5 = tags.operator || 'Scheduled Departures';
   } else if (catLower.includes('takeaway')) {
     data1 = tags.cuisine ? `${tags.cuisine.toUpperCase()} Cuisine` : 'Express Takeaway';
-    data2 = distanceKm ? `${distanceKm.toFixed(1)} km` : 'Near Hotel';
+    data2 = distanceKm ? `${distanceKm.toFixed(1)} km (straight-line)` : 'Distance unavailable';
     data3 = travelTime;
     data4 = openingHours || 'Daily Takeaway Hours';
     data5 = phone || 'Quick Counter Pickup';
@@ -276,22 +276,138 @@ export function getPhotoUrl(photoRef, maxWidth) {
 }
 
 /**
+ * Parses city, state, country, and postalCode conservatively from a formatted address string.
+ * Only populates values explicitly inferable from address parts; returns empty strings otherwise.
+ */
+export function parseAddressComponents(formattedAddress = '') {
+  const result = { city: '', state: '', country: '', postalCode: '' };
+  if (!formattedAddress || typeof formattedAddress !== 'string') return result;
+
+  const parts = formattedAddress.split(',').map((s) => s.trim()).filter(Boolean);
+  if (parts.length === 0) return result;
+
+  const last = parts[parts.length - 1] || '';
+  if (last && !/^\d+$/.test(last)) {
+    result.country = last;
+  }
+
+  // Extract postal code from end parts (e.g. "Karnataka 560008" or "560008" or "NY 10019")
+  for (let i = parts.length - 1; i >= Math.max(0, parts.length - 3); i--) {
+    const zipMatch = parts[i].match(/\b(\d{5,6}(?:-\d{4})?|[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2})\b/);
+    if (zipMatch) {
+      result.postalCode = zipMatch[1];
+      const cleanedPart = parts[i].replace(zipMatch[0], '').trim();
+      if (cleanedPart && !result.state && i < parts.length - 1) {
+        result.state = cleanedPart;
+      }
+      break;
+    }
+  }
+
+  if (!result.state && parts.length >= 2) {
+    const stateCandidate = parts[parts.length - 2].replace(/\b\d{5,6}\b/g, '').trim();
+    if (stateCandidate) result.state = stateCandidate;
+  }
+
+  if (parts.length >= 3) {
+    result.city = parts[parts.length - 3] || '';
+  } else if (parts.length >= 2) {
+    result.city = parts[0] || '';
+  }
+
+  return result;
+}
+
+const LODGING_TYPE_SET = new Set([
+  'hotel',
+  'resort',
+  'motel',
+  'guest_house',
+  'hostel',
+  'chalet',
+  'apartment',
+  'lodging',
+]);
+
+const GENERIC_QUERY_STOPWORDS = new Set([
+  'hotel',
+  'hotels',
+  'resort',
+  'resorts',
+  'inn',
+  'suites',
+  'suite',
+  'the',
+  'and',
+  'at',
+  'in',
+  'by',
+  'of',
+]);
+
+const LODGING_KEYWORD_RE = /\b(hotel|hotels|resort|resorts|palace|inn|suites|lodge|residency|motel|hostel|hilton|marriott|taj|oberoi|hyatt|radisson|sheraton|itc|novotel|ibis|accor|leela|lalit|trident|vivanta|four seasons|ritz)\b/i;
+
+const HOTEL_SEARCH_CACHE_TTL_MS = 60 * 1000;
+const hotelSearchCache = new Map();
+
+function scoreHotelRelevance(item, cleanQuery) {
+  const qLower = String(cleanQuery || '').trim().toLowerCase();
+  const tokens = qLower
+    .split(/[^a-z0-9]+/i)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !GENERIC_QUERY_STOPWORDS.has(t));
+
+  const nameLower = String(item.mainText || '').toLowerCase();
+  const haystack = [item.mainText, item.address, item.city, item.state, item.country]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  let tokenMatches = 0;
+  for (const tok of tokens) {
+    if (haystack.includes(tok)) tokenMatches += 1;
+  }
+
+  // Reject unrelated results when the user typed distinctive query words that match nothing
+  if (tokens.length > 0 && tokenMatches === 0) {
+    return -1;
+  }
+
+  const typeLower = String(item.osmType || '').toLowerCase();
+  const classLower = String(item.osmClass || '').toLowerCase();
+  const tourismTag = String(item.extratags?.tourism || '').toLowerCase();
+
+  let score = 0;
+  if (LODGING_TYPE_SET.has(typeLower) || LODGING_TYPE_SET.has(tourismTag)) score += 100;
+  if (classLower === 'tourism') score += 60;
+  if (LODGING_KEYWORD_RE.test(nameLower)) score += 50;
+  if (tokens.length > 0) score += Math.round((tokenMatches / tokens.length) * 80);
+  if (nameLower === qLower) score += 80;
+  else if (nameLower.startsWith(qLower)) score += 45;
+  else if (nameLower.includes(qLower)) score += 25;
+  return score;
+}
+
+/**
  * Searches for real hotels worldwide by name.
  * Engine 1: Google Places Autocomplete (if API key set).
- * Engine 2: OpenStreetMap Nominatim + Komoot Photon (live worldwide place search with zero hardcoded entries).
+ * Engine 2: Komoot Photon / OpenStreetMap Nominatim (live worldwide lodging search with zero hardcoded entries).
  */
-export async function searchHotelByName(query) {
+export async function searchHotelByName(query, options = {}) {
   if (!query || !query.trim()) return { success: false, results: [], error: 'Query is empty' };
   const cleanQuery = query.trim();
+  const maxLimit = options.limit || 8;
+  const signal = options.signal;
   const apiKey = resolveApiKey();
 
-  // Try Google Places if API key is present
+  // Engine 1: Google Places Autocomplete if API key is present
   if (apiKey) {
     try {
       const response = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': apiKey },
-        body: JSON.stringify({ input: cleanQuery, includedPrimaryTypes: ['lodging'] })
+        body: JSON.stringify({ input: cleanQuery, includedPrimaryTypes: ['lodging'] }),
+        signal,
       });
       if (response.ok) {
         const json = await response.json();
@@ -300,96 +416,207 @@ export async function searchHotelByName(query) {
           return {
             success: true,
             source: 'google_places',
-            results: suggestions.filter((s) => s.placePrediction).map((s) => ({
+            results: suggestions.filter((s) => s.placePrediction).slice(0, maxLimit).map((s) => ({
               placeId: s.placePrediction.placeId,
               description: (s.placePrediction.text && s.placePrediction.text.text) || '',
               mainText: (s.placePrediction.structuredFormat && s.placePrediction.structuredFormat.mainText && s.placePrediction.structuredFormat.mainText.text) || '',
               secondaryText: (s.placePrediction.structuredFormat && s.placePrediction.structuredFormat.secondaryText && s.placePrediction.structuredFormat.secondaryText.text) || '',
-            }))
+              source: 'google_places',
+            })),
           };
         }
       }
     } catch (err) {
-      console.warn('[PlaceSearchService] Google Places Autocomplete fallback to OSM:', err.message);
+      if (err.name === 'AbortError') return { success: false, aborted: true, results: [] };
+      console.warn('[PlaceSearchService] Google Places Autocomplete fallback:', err.message);
     }
   }
 
-  // Engine 2: OpenStreetMap Nominatim (Free, live worldwide geocoding)
-  try {
-    const osmUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(cleanQuery)}&format=json&addressdetails=1&extratags=1&limit=8`;
-    const osmRes = await fetch(osmUrl, {
-      headers: { 'User-Agent': 'HotelPortalApp/1.0 (LocationBasedHotelService)' }
-    });
-    if (osmRes.ok) {
+  const cacheKey = `${cleanQuery.toLowerCase()}::${maxLimit}`;
+  const cached = hotelSearchCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < HOTEL_SEARCH_CACHE_TTL_MS) {
+    return { success: true, source: cached.source, results: cached.results };
+  }
+
+  // Bias OSM/Photon query toward hotels when user hasn't typed a lodging keyword yet
+  const osmQuery = LODGING_KEYWORD_RE.test(cleanQuery) ? cleanQuery : `${cleanQuery} hotel`;
+  const isBrowserRuntime = typeof window !== 'undefined' && typeof window.document !== 'undefined';
+
+  // Helper: Nominatim direct query (skipped in browsers because browsers strip User-Agent and Nominatim returns 403)
+  const runDirectNominatim = async () => {
+    try {
+      const osmUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(osmQuery)}&format=json&addressdetails=1&extratags=1&limit=10`;
+      const osmRes = await fetch(osmUrl, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'ConciergeHotelPortal/1.0 (+hotel-discovery-directory)',
+        },
+        signal,
+      });
+      const ct = (osmRes.headers.get('content-type') || '').toLowerCase();
+      if (!osmRes.ok || !ct.includes('json')) {
+        return { ok: false, results: [] };
+      }
       const osmData = await osmRes.json();
-      if (Array.isArray(osmData) && osmData.length > 0) {
+      if (!Array.isArray(osmData)) return { ok: false, results: [] };
+
+      const mapped = osmData.map((item) => {
+        const rawName = item.name || (item.display_name ? item.display_name.split(',')[0].trim() : cleanQuery);
+        const addr = item.address || {};
+        const tags = item.extratags || {};
+        const parsedFallback = parseAddressComponents(item.display_name || '');
+        const city = addr.city || addr.town || addr.village || addr.state_district || addr.county || parsedFallback.city || '';
+        const state = addr.state || parsedFallback.state || '';
+        const country = addr.country || parsedFallback.country || '';
+        const postalCode = addr.postcode || parsedFallback.postalCode || '';
+        const streetAddr = [addr.house_number, addr.road, addr.suburb || addr.neighbourhood].filter(Boolean).join(', ');
+        const secondary = [streetAddr, city, state, country].filter(Boolean).join(', ') ||
+          (item.display_name || '').split(',').slice(1, 4).join(',').trim();
+
         return {
-          success: true,
+          placeId: `osm-${item.place_id || item.osm_id}`,
+          description: item.display_name,
+          mainText: rawName,
+          secondaryText: secondary,
+          latitude: item.lat ? parseFloat(item.lat) : null,
+          longitude: item.lon ? parseFloat(item.lon) : null,
+          address: streetAddr ? [streetAddr, city, state, postalCode, country].filter(Boolean).join(', ') : (item.display_name || ''),
+          city,
+          state,
+          country,
+          postalCode,
+          websiteUrl: tags.website || tags['contact:website'] || tags.url || '',
+          phone: tags.phone || tags['contact:phone'] || '',
+          openingHours: tags.opening_hours || '',
+          osmClass: item.class || '',
+          osmType: item.type || '',
+          extratags: tags,
           source: 'osm_nominatim',
-          results: osmData.map((item) => {
-            const rawName = item.name || (item.display_name ? item.display_name.split(',')[0].trim() : cleanQuery);
-            const addressParts = (item.display_name || '').split(',');
-            const secondary = addressParts.slice(1, 4).join(',').trim();
-            return {
-              placeId: `osm-${item.place_id || item.osm_id}`,
-              description: item.display_name,
-              mainText: rawName,
-              secondaryText: secondary,
-              latitude: parseFloat(item.lat),
-              longitude: parseFloat(item.lon),
-              address: item.display_name,
-              city: item.address?.city || item.address?.town || item.address?.state_district || addressParts[addressParts.length - 2]?.trim() || '',
-              extratags: item.extratags || {},
-              raw: item,
-            };
-          })
         };
-      }
-    }
-  } catch (osmErr) {
-    console.warn('[PlaceSearchService] Nominatim search error:', osmErr.message);
-  }
+      });
 
-  // Engine 3: Komoot Photon fallback (Elasticsearch OSM with fuzzy matching)
-  try {
-    const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(cleanQuery)}&limit=8`;
-    const photonRes = await fetch(photonUrl);
-    if (photonRes.ok) {
+      const scored = mapped
+        .map((m) => ({ m, score: scoreHotelRelevance(m, cleanQuery) }))
+        .filter((e) => e.score >= 0)
+        .sort((a, b) => b.score - a.score);
+      const hotelOnly = scored.filter((e) => e.score >= 25);
+      const finalResults = (hotelOnly.length > 0 ? hotelOnly : scored).slice(0, maxLimit).map((e) => e.m);
+      return { ok: true, source: 'osm_nominatim', results: finalResults };
+    } catch (osmErr) {
+      if (osmErr.name === 'AbortError') return { aborted: true, ok: false, results: [] };
+      console.warn('[PlaceSearchService] Nominatim search error:', osmErr.message);
+      return { ok: false, results: [] };
+    }
+  };
+
+  // Helper: Komoot Photon (CORS-friendly OSM Elasticsearch search)
+  const runPhoton = async () => {
+    try {
+      const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(osmQuery)}&limit=10`;
+      const photonRes = await fetch(photonUrl, {
+        headers: { Accept: 'application/json' },
+        signal,
+      });
+      const ct = (photonRes.headers.get('content-type') || '').toLowerCase();
+      if (!photonRes.ok || !ct.includes('json')) {
+        return { ok: false, results: [] };
+      }
       const photonData = await photonRes.json();
-      if (photonData.features && photonData.features.length > 0) {
+      const features = Array.isArray(photonData.features) ? photonData.features : [];
+
+      const mapped = features.map((f, idx) => {
+        const p = f.properties || {};
+        const coords = f.geometry && f.geometry.coordinates;
+        const name = p.name || cleanQuery;
+        const streetAddr = [p.housenumber, p.street].filter(Boolean).join(' ');
+        const city = p.city || p.locality || p.district || p.county || '';
+        const state = p.state || '';
+        const country = p.country || '';
+        const postalCode = p.postcode || '';
+        const secondary = [streetAddr, city, state, country].filter(Boolean).join(', ');
         return {
-          success: true,
+          placeId: `photon-${p.osm_id || idx}`,
+          description: [name, secondary].filter(Boolean).join(', '),
+          mainText: name,
+          secondaryText: secondary,
+          latitude: coords ? coords[1] : null,
+          longitude: coords ? coords[0] : null,
+          address: [streetAddr, city, state, postalCode, country].filter(Boolean).join(', ') || secondary,
+          city,
+          state,
+          country,
+          postalCode,
+          websiteUrl: '',
+          phone: '',
+          osmClass: p.osm_key || '',
+          osmType: p.osm_value || '',
           source: 'photon_komoot',
-          results: photonData.features.map((f, idx) => {
-            const p = f.properties || {};
-            const coords = f.geometry && f.geometry.coordinates; // [lng, lat]
-            const name = p.name || cleanQuery;
-            const secondary = [p.street, p.city, p.state, p.country].filter(Boolean).join(', ');
-            return {
-              placeId: `photon-${p.osm_id || idx}`,
-              description: `${name}, ${secondary}`,
-              mainText: name,
-              secondaryText: secondary,
-              latitude: coords ? coords[1] : null,
-              longitude: coords ? coords[0] : null,
-              address: `${name}, ${secondary}`,
-              city: p.city || p.state || '',
-            };
-          })
         };
-      }
+      });
+
+      const scored = mapped
+        .map((m) => ({ m, score: scoreHotelRelevance(m, cleanQuery) }))
+        .filter((e) => e.score >= 0)
+        .sort((a, b) => b.score - a.score);
+      const hotelOnly = scored.filter((e) => e.score >= 25);
+      const finalResults = (hotelOnly.length > 0 ? hotelOnly : scored).slice(0, maxLimit).map((e) => e.m);
+      return { ok: true, source: 'photon_komoot', results: finalResults };
+    } catch (photonErr) {
+      if (photonErr.name === 'AbortError') return { aborted: true, ok: false, results: [] };
+      console.warn('[PlaceSearchService] Photon search error:', photonErr.message);
+      return { ok: false, results: [] };
     }
-  } catch (photonErr) {
-    console.warn('[PlaceSearchService] Photon search error:', photonErr.message);
+  };
+
+  let anyReachable = false;
+  let resolvedSource = 'none';
+  let resolvedResults = [];
+
+  if (!isBrowserRuntime) {
+    const nomRes = await runDirectNominatim();
+    if (nomRes.aborted) return { success: false, aborted: true, results: [] };
+    if (nomRes.ok) {
+      anyReachable = true;
+      resolvedSource = 'osm_nominatim';
+      resolvedResults = nomRes.results;
+    }
   }
 
-  return { success: false, results: [], error: 'No places found matching query' };
+  if (resolvedResults.length === 0) {
+    const phoRes = await runPhoton();
+    if (phoRes.aborted) return { success: false, aborted: true, results: [] };
+    if (phoRes.ok) {
+      anyReachable = true;
+      if (phoRes.results.length > 0 || resolvedSource === 'none') {
+        resolvedSource = 'photon_komoot';
+        resolvedResults = phoRes.results;
+      }
+    }
+  }
+
+  if (anyReachable) {
+    if (hotelSearchCache.size >= 60) {
+      hotelSearchCache.delete(hotelSearchCache.keys().next().value);
+    }
+    hotelSearchCache.set(cacheKey, {
+      ts: Date.now(),
+      source: resolvedSource,
+      results: resolvedResults,
+    });
+    return {
+      success: true,
+      source: resolvedSource,
+      results: resolvedResults,
+    };
+  }
+
+  return { success: false, source: 'none', results: [], error: 'External hotel search providers are currently unreachable' };
 }
 
 /**
  * Fetches full details for a chosen hotel.
  * Engine 1: Google Places Details (if placeId is Google ID and API key set).
- * Engine 2: OSM details from the cached place result.
+ * Engine 2: OSM/Photon details from the cached place result.
  */
 export async function fetchHotelDetailsByPlaceId(placeId, cachedResult = null) {
   if (!placeId) return { success: false, error: 'No placeId provided' };
@@ -399,6 +626,7 @@ export async function fetchHotelDetailsByPlaceId(placeId, cachedResult = null) {
     const lat = cachedResult.latitude;
     const lng = cachedResult.longitude;
     const tags = cachedResult.extratags || {};
+    const parsed = parseAddressComponents(cachedResult.address || cachedResult.description || '');
     return {
       success: true,
       hotel: {
@@ -407,16 +635,19 @@ export async function fetchHotelDetailsByPlaceId(placeId, cachedResult = null) {
         title: cachedResult.mainText || cachedResult.name || 'Selected Hotel',
         address: cachedResult.address || cachedResult.description || '',
         subtitle: cachedResult.secondaryText || cachedResult.address || '',
-        city: cachedResult.city || (cachedResult.address ? cachedResult.address.split(',').slice(-3, -2)[0]?.trim() : ''),
+        city: cachedResult.city || parsed.city || '',
+        state: cachedResult.state || parsed.state || '',
+        country: cachedResult.country || parsed.country || '',
+        postalCode: cachedResult.postalCode || parsed.postalCode || '',
         latitude: lat,
         longitude: lng,
         lat: lat,
         lng: lng,
         rating: null,
         ratingsTotal: null,
-        websiteUrl: tags.website || tags['contact:website'] || null,
-        phone: tags.phone || tags['contact:phone'] || null,
-        openingHours: tags.opening_hours || null,
+        websiteUrl: cachedResult.websiteUrl || tags.website || tags['contact:website'] || null,
+        phone: cachedResult.phone || tags.phone || tags['contact:phone'] || null,
+        openingHours: cachedResult.openingHours || tags.opening_hours || null,
         googleMapsUrl: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
         photos: [],
         images: [],
@@ -431,8 +662,8 @@ export async function fetchHotelDetailsByPlaceId(placeId, cachedResult = null) {
           gyms: [],
           takeaways: [],
           restaurants: [],
-        }
-      }
+        },
+      },
     };
   }
 
@@ -456,6 +687,7 @@ export async function fetchHotelDetailsByPlaceId(placeId, cachedResult = null) {
         }));
         const lat = p.location && p.location.latitude;
         const lng = p.location && p.location.longitude;
+        const parsed = parseAddressComponents(p.formattedAddress || '');
         return {
           success: true,
           hotel: {
@@ -464,7 +696,10 @@ export async function fetchHotelDetailsByPlaceId(placeId, cachedResult = null) {
             title: (p.displayName && p.displayName.text) || 'Unknown Hotel',
             address: p.formattedAddress || null,
             subtitle: p.formattedAddress || null,
-            city: (p.formattedAddress ? p.formattedAddress.split(',').slice(-3, -2)[0]?.trim() : '') || '',
+            city: parsed.city || '',
+            state: parsed.state || '',
+            country: parsed.country || '',
+            postalCode: parsed.postalCode || '',
             latitude: lat || null,
             longitude: lng || null,
             lat: lat || null,
@@ -598,6 +833,7 @@ const placeSearchService = {
   searchNearby,
   searchHotelByName,
   fetchHotelDetailsByPlaceId,
+  parseAddressComponents,
   getPhotoUrl,
   isApiKeyConfigured,
   getApiConfigStatus,

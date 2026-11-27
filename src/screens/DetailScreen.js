@@ -25,7 +25,7 @@ import BookingModal from '../components/BookingModal';
 import ChauffeurModal from '../components/ChauffeurModal';
 import { HOTEL_START, getRouteDirections } from '../components/RouteDetailsModal';
 import { activeHotelService } from '../services/activeHotelService';
-import { getDirectionsUrl, openMapLink } from '../data/hotelsData';
+import { getDirectionsUrl, openMapLink, getEntityDistanceLabel } from '../data/hotelsData';
 
 export default function DetailScreen({ component, hotel, onBack }) {
   const { width } = useWindowDimensions();
@@ -41,7 +41,7 @@ export default function DetailScreen({ component, hotel, onBack }) {
 
   // Active selected image for the hero banner (can be changed by clicking gallery thumbnails)
   const [activeImage, setActiveImage] = useState(component?.imageLink || (details?.gallery && details.gallery[0]));
-  const [likesCount, setLikesCount] = useState(component?.likes || 120);
+  const [likesCount, setLikesCount] = useState(component?.likes || 0);
   const [hasLiked, setHasLiked] = useState(false);
   const [bookingSuccess, setBookingSuccess] = useState(false);
   const [scanModalVisible, setScanModalVisible] = useState(false);
@@ -70,10 +70,9 @@ export default function DetailScreen({ component, hotel, onBack }) {
   };
 
   // Turn-by-Turn Dynamic Directions
-  const rawDistance = component.distance || component.hotelDistance || component.location || details.location || '1.8 km';
-  const cleanDistance = String(rawDistance).replace('📍', '').replace('from Hotel', '').trim();
-  const driveTime = component.driveTime || (cleanDistance.includes('0.') ? '2 mins' : cleanDistance.includes('1.') ? '5 mins' : '12 mins');
-  const walkTime = component.walkTime || (cleanDistance.includes('0.2') ? '3 mins' : cleanDistance.includes('0.5') ? '7 mins' : '20 mins');
+  const cleanDistance = getEntityDistanceLabel(activeHotel, component, component.distance || component.hotelDistance) || '';
+  const driveTime = component.driveTime || '';
+  const walkTime = component.walkTime || '';
 
   // Dynamic Google Maps URL using real active hotel and destination coordinates/address
   const googleMapsDirectionsUrl = getDirectionsUrl(activeHotel, component);
@@ -196,17 +195,23 @@ export default function DetailScreen({ component, hotel, onBack }) {
                 </Text>
 
                 <View style={styles.heroMetricsRow}>
-                  <View style={styles.heroRatingPill}>
-                    <Text style={styles.starText}>★</Text>
-                    <Text style={styles.ratingNumber}>{(component.rating || details.rating || 4.9).toFixed(1)} / 5.0</Text>
-                    <Text style={styles.ratingReviewCount}>
-                      ({likesCount.toLocaleString()} guest recommendations)
-                    </Text>
-                  </View>
+                  {(component.rating != null || details.rating != null) && (
+                    <View style={styles.heroRatingPill}>
+                      <Text style={styles.starText}>★</Text>
+                      <Text style={styles.ratingNumber}>{(parseFloat(component.rating || details.rating)).toFixed(1)} / 5.0</Text>
+                      {likesCount > 0 && (
+                        <Text style={styles.ratingReviewCount}>
+                          ({likesCount.toLocaleString()} recommendations)
+                        </Text>
+                      )}
+                    </View>
+                  )}
 
-                  <View style={styles.distanceBadgeHeader}>
-                    <Text style={styles.distanceBadgeHeaderText}>📍 {cleanDistance} from Hotel</Text>
-                  </View>
+                  {cleanDistance ? (
+                    <View style={styles.distanceBadgeHeader}>
+                      <Text style={styles.distanceBadgeHeaderText}>📍 {cleanDistance}</Text>
+                    </View>
+                  ) : null}
 
                   {/* Hero Reserve Button */}
                   <TouchableOpacity
@@ -277,7 +282,7 @@ export default function DetailScreen({ component, hotel, onBack }) {
                   <Text style={styles.specIcon}>🎟️</Text>
                   <View style={styles.specTextCol}>
                     <Text style={styles.specLabel}>Pricing / Privilege</Text>
-                    <Text style={styles.specValue}>{component.price || component.offer || details.admission || 'Complimentary / Resident Rate'}</Text>
+                    <Text style={styles.specValue}>{component.price || component.offer || details.admission || 'Available on request'}</Text>
                   </View>
                 </View>
 
@@ -293,7 +298,7 @@ export default function DetailScreen({ component, hotel, onBack }) {
                   <Text style={styles.specIcon}>📞</Text>
                   <View style={styles.specTextCol}>
                     <Text style={styles.specLabel}>Inquiry Hotline</Text>
-                    <Text style={styles.specValue}>{component.contactPhone || details.contact || '+91 821 241 5566'}</Text>
+                    <Text style={styles.specValue}>{component.contactPhone || details.contact || 'Available via Reception'}</Text>
                   </View>
                 </View>
               </View>
@@ -373,8 +378,9 @@ export default function DetailScreen({ component, hotel, onBack }) {
                 <View style={styles.connectorRow}>
                   <View style={styles.connectorLine} />
                   <View style={styles.travelTimePills}>
-                    <Text style={styles.travelTimePill}>🚗 Drive: {driveTime}</Text>
-                    <Text style={styles.travelTimePill}>🚶 Walk: {walkTime}</Text>
+                    {driveTime ? <Text style={styles.travelTimePill}>🚗 Drive: {driveTime}</Text> : null}
+                    {walkTime ? <Text style={styles.travelTimePill}>🚶 Walk: {walkTime}</Text> : null}
+                    {!driveTime && !walkTime ? <Text style={styles.travelTimePill}>🧭 Live Route Guidance Available</Text> : null}
                   </View>
                 </View>
 

@@ -10,7 +10,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import DisplayComponent from './DisplayComponent';
-import { getDirectionsUrl, openMapLink } from '../data/hotelsData';
+import { getDirectionsUrl, openMapLink, getEntityDistanceLabel } from '../data/hotelsData';
 import { activeHotelService } from '../services/activeHotelService';
 
 export default function HorizontalComponentList({
@@ -367,9 +367,15 @@ export default function HorizontalComponentList({
 
                   {/* Distance & Hours Line */}
                   <View style={styles.rankedMetaLine}>
-                    <Text style={styles.rankedMetaDistance}>
-                      📍 {item.distance || item.hotelDistance || item.location || 'Nearby'}
-                    </Text>
+                    {getEntityDistanceLabel(hotel || activeHotelService.getActiveHotel(), item, item.distance || item.hotelDistance) ? (
+                      <Text style={styles.rankedMetaDistance}>
+                        📍 {getEntityDistanceLabel(hotel || activeHotelService.getActiveHotel(), item, item.distance || item.hotelDistance)}
+                      </Text>
+                    ) : item.location ? (
+                      <Text style={styles.rankedMetaDistance}>
+                        📍 {item.location}
+                      </Text>
+                    ) : null}
                     <Text style={styles.rankedMetaDot}>•</Text>
                     <Text style={styles.rankedMetaTiming}>
                       🕒 {item.timing || item.timings || 'Daily Access'}

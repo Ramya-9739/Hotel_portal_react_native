@@ -21,6 +21,7 @@ import {
   Platform,
   Linking,
 } from 'react-native';
+import { getEntityDistanceLabel, getDirectionsUrl, openMapLink } from '../data/hotelsData';
 
 export default function AttractionTransitModal({
   visible = false,
@@ -54,16 +55,16 @@ export default function AttractionTransitModal({
     }
   };
 
-  const hotelCity = hotel?.city || 'Local Area';
-  const hotelDistance = targetComponent.hotelDistance || targetComponent.location || targetComponent.distance || 'Near Hotel';
-  const driveTime = targetComponent.driveTime || '6 mins drive';
-  const walkTime = targetComponent.walkTime || '18 mins walk';
-  const metroStation = targetComponent.metroStation || (hotel?.city ? `${hotel.city} Main Transit Hub` : 'City Transit / Metro Corridor');
-  const metroDistance = targetComponent.metroDistance || 'Convenient transit access';
-  const metroTravelTime = targetComponent.metroTravelTime || '12 min car ride / express transit';
-  const nearestHospital = targetComponent.nearestHospital || 'Emergency Medical Care Center';
-  const hospitalDistance = targetComponent.hospitalDistance || '1.5 km away (4 min emergency response)';
-  const hospitalPhone = targetComponent.hospitalPhone || (hotel?.contactPhone || '+91 821 256 0000');
+  const hotelCity = hotel?.city || '';
+  const hotelDistance = getEntityDistanceLabel(hotel, targetComponent, targetComponent.hotelDistance || targetComponent.distance) || '';
+  const driveTime = targetComponent.driveTime || '';
+  const walkTime = targetComponent.walkTime || '';
+  const metroStation = targetComponent.metroStation || '';
+  const metroDistance = targetComponent.metroDistance || '';
+  const metroTravelTime = targetComponent.metroTravelTime || '';
+  const nearestHospital = targetComponent.nearestHospital || '';
+  const hospitalDistance = targetComponent.hospitalDistance || '';
+  const hospitalPhone = targetComponent.hospitalPhone || (hotel?.contactPhone || hotel?.contactNumber || '');
   const urgentClinic = targetComponent.urgentClinic || '24/7 Outpatient Medical Clinic';
   const nearbyShopping = targetComponent.nearbyShopping || 'Premier Shopping Center';
   const nearbyDining = targetComponent.nearbyDining || 'Fine Dining & Artisanal Cafes';
@@ -111,15 +112,21 @@ export default function AttractionTransitModal({
                 resizeMode="cover"
               />
               <View style={styles.heroOverlay}>
-                <View style={styles.heroDistanceChip}>
-                  <Text style={styles.heroDistanceText}>📍 {hotelDistance}</Text>
-                </View>
-                <View style={styles.heroMetroChip}>
-                  <Text style={styles.heroMetroText}>🚇 Metro: {metroDistance.replace(' from Hotel', '')}</Text>
-                </View>
-                <View style={styles.heroHospitalChip}>
-                  <Text style={styles.heroHospitalText}>🏥 Hospital: {hospitalDistance.split('(')[0].trim()}</Text>
-                </View>
+                {hotelDistance ? (
+                  <View style={styles.heroDistanceChip}>
+                    <Text style={styles.heroDistanceText}>📍 {hotelDistance}</Text>
+                  </View>
+                ) : null}
+                {metroDistance ? (
+                  <View style={styles.heroMetroChip}>
+                    <Text style={styles.heroMetroText}>🚇 Metro: {metroDistance.replace(' from Hotel', '')}</Text>
+                  </View>
+                ) : null}
+                {hospitalDistance ? (
+                  <View style={styles.heroHospitalChip}>
+                    <Text style={styles.heroHospitalText}>🏥 Hospital: {hospitalDistance.split('(')[0].trim()}</Text>
+                  </View>
+                ) : null}
               </View>
             </View>
 
@@ -135,17 +142,17 @@ export default function AttractionTransitModal({
 
               <View style={styles.distanceMetricsRow}>
                 <View style={styles.metricBox}>
-                  <Text style={styles.metricValue}>{hotelDistance.replace(/[^0-9.]/g, '') || '2.4'} km</Text>
-                  <Text style={styles.metricLabel}>From Hotel</Text>
+                  <Text style={styles.metricValue}>{hotelDistance || 'Distance unavailable'}</Text>
+                  <Text style={styles.metricLabel}>{hotelDistance ? (hotelDistance.includes('straight-line') ? 'Straight-line distance' : 'From Hotel') : 'Location data required'}</Text>
                 </View>
                 <View style={styles.metricDivider} />
                 <View style={styles.metricBox}>
-                  <Text style={styles.metricValue}>{driveTime}</Text>
+                  <Text style={styles.metricValue}>{driveTime || '—'}</Text>
                   <Text style={styles.metricLabel}>Hotel Chauffeur / Cab</Text>
                 </View>
                 <View style={styles.metricDivider} />
                 <View style={styles.metricBox}>
-                  <Text style={styles.metricValue}>{walkTime}</Text>
+                  <Text style={styles.metricValue}>{walkTime || '—'}</Text>
                   <Text style={styles.metricLabel}>Walking Route</Text>
                 </View>
               </View>

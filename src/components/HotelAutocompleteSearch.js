@@ -1,20 +1,10 @@
 // =============================================================================
 // src/components/HotelAutocompleteSearch.js
-// Google-Style Live Hotel Autocomplete Search Component
-// Dual Source:
-//   Source 1: Registered Hotels (MongoDB) - hotels already in database
-//   Source 2: Discover Hotels (Google Places API) - external discovery
-//
-// Features:
-//   - Real-time suggestions while typing (>= 2 characters)
-//   - 300ms debounce delay
-//   - Request cancellation via AbortController & sequence ID
-//   - Two clearly labelled sections (Registered vs Discover)
-//   - Keyboard accessibility (ArrowUp, ArrowDown, Enter, Escape)
-//   - Click-outside and Escape to close
-//   - Highlights matching search tokens in gold
-//   - Prevents duplicate hotel registrations
-//   - Luxury dark-and-gold aesthetic matching Hotel Portal
+// Professional Luxury Hotel Name Autocomplete Search Component
+// Engines:
+//   1. Registered Hotels (MongoDB via /api/hotel-properties/search)
+//   2. Google Places Discovery (via backend /api/hotel-properties/discover when configured)
+//   3. OpenStreetMap Nominatim + Komoot Photon live fallback (when Google key is not set)
 // =============================================================================
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
@@ -30,10 +20,9 @@ import {
   Platform,
 } from 'react-native';
 import { apiService } from '../services/apiService';
+import { searchHotelByName, parseAddressComponents } from '../services/placeSearchService';
+import LucideIcon from './LucideIcon';
 
-/**
- * Text highlighter helper: highlights matched query tokens in gold
- */
 const HighlightedText = ({ text, query, baseStyle, highlightStyle }) => {
   if (!text) return null;
   const trimmed = (query || '').trim();
@@ -41,7 +30,6 @@ const HighlightedText = ({ text, query, baseStyle, highlightStyle }) => {
     return <Text style={baseStyle}>{text}</Text>;
   }
 
-  // Tokenize query words
   const tokens = trimmed
     .split(/\s+/)
     .filter((t) => t.length > 0)
@@ -52,10 +40,10 @@ const HighlightedText = ({ text, query, baseStyle, highlightStyle }) => {
   }
 
   const regex = new RegExp(`(${tokens.join('|')})`, 'gi');
-  const parts = text.split(regex);
+  const parts = String(text).split(regex);
 
   return (
-    <Text style={baseStyle}>
+    <Text style={baseStyle} numberOfLines={1}>
       {parts.map((part, idx) => {
         const isMatch = regex.test(part);
         regex.lastIndex = 0;
@@ -72,16 +60,24 @@ const HighlightedText = ({ text, query, baseStyle, highlightStyle }) => {
 };
 
 export default function HotelAutocompleteSearch({
+  value,
+  onChangeText,
   onSelectHotel,
-  placeholder = 'Type hotel name, city, or address (e.g. Taj, Mango, Emerald, Bengaluru)...',
+  placeholder = 'Type hotel name to search or enter manually (e.g. Taj West End, Oberoi, Marriott)...',
   maxSuggestions = 8,
+  includeRegistered = true,
+  compact = false,
   containerStyle,
 }) {
-  const [query, setQuery] = useState('');
+  const isControlled = value !== undefined;
+  const [internalQuery, setInternalQuery] = useState('');
+  const query = isControlled ? String(value || '') : internalQuery;
+
   const [registeredHotels, setRegisteredHotels] = useState([]);
   const [discoveredHotels, setDiscoveredHotels] = useState([]);
-  const [isGoogleConfigured, setIsGoogleConfigured] = useState(true);
-  const [googleNoticeMessage, setGoogleNoticeMessage] = useState('');
+  const [discoveryEngine, setDiscoveryEngine] = useState('idle'); // 'idle' | 'google_places' | 'osm_nominatim' | 'photon_komoot' | 'none'
+  const [isGoogleConfigured, setIsGoogleConfigured] = useState(false);
+  const [providerNotice, setProviderNotice] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [isOpen, setIsOpen] = useState(false);
@@ -89,7 +85,6 @@ export default function HotelAutocompleteSearch({
   const [hasSearched, setHasSearched] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
 
-  // References for debouncing, sequence tracking, and cancellation
   const debounceTimerRef = useRef(null);
   const abortControllerRef = useRef(null);
   const latestRequestIdRef = useRef(0);
@@ -98,29 +93,32 @@ export default function HotelAutocompleteSearch({
   const inputRef = useRef(null);
   const scrollRef = useRef(null);
 
-  // Close dropdown on click outside (Web support)
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (abortControllerRef.current) abortControllerRef.current.abort();
+    };
+  }, []);
+
+  // Close dropdown when clicking outside on Web
   useEffect(() => {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
       const handleClickOutside = (e) => {
-        if (containerRef.current) {
-          const domNode = containerRef.current;
-          if (domNode && typeof domNode.contains === 'function') {
-            if (!domNode.contains(e.target)) {
-              setIsOpen(false);
-              setHighlightedIndex(-1);
-            }
+        const domNode = containerRef.current;
+        if (domNode && typeof domNode.contains === 'function') {
+          if (!domNode.contains(e.target)) {
+            setIsOpen(false);
+            setHighlightedIndex(-1);
           }
         }
       };
 
       document.addEventListener('pointerdown', handleClickOutside);
-      return () => {
-        document.removeEventListener('pointerdown', handleClickOutside);
-      };
+      return () => document.removeEventListener('pointerdown', handleClickOutside);
     }
   }, []);
 
-  // Global escape key listener (Web)
+  // Close dropdown on Escape on Web
   useEffect(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
       const handleGlobalKeyDown = (e) => {
@@ -129,26 +127,20 @@ export default function HotelAutocompleteSearch({
           setHighlightedIndex(-1);
         }
       };
-
       window.addEventListener('keydown', handleGlobalKeyDown);
-      return () => {
-        window.removeEventListener('keydown', handleGlobalKeyDown);
-      };
+      return () => window.removeEventListener('keydown', handleGlobalKeyDown);
     }
   }, [isOpen]);
 
-  // Combined flat list for unified keyboard navigation
   const allNavigableItems = [
-    ...registeredHotels.map((h) => ({ ...h, _section: 'registered' })),
+    ...(includeRegistered ? registeredHotels.map((h) => ({ ...h, _section: 'registered' })) : []),
     ...discoveredHotels.map((h) => ({ ...h, _section: 'discovered' })),
   ];
 
-  // Core dual-source search fetcher
   const fetchSuggestions = useCallback(
-    async (searchTerm) => {
+    async (searchTerm, force = false) => {
       const trimmed = (searchTerm || '').trim();
 
-      // Start fetching only after user enters at least 2 characters
       if (trimmed.length < 2) {
         setRegisteredHotels([]);
         setDiscoveredHotels([]);
@@ -159,13 +151,12 @@ export default function HotelAutocompleteSearch({
         return;
       }
 
-      // Prevent duplicate API requests if query is unchanged
-      if (trimmed === lastExecutedQueryRef.current && (registeredHotels.length > 0 || discoveredHotels.length > 0)) {
+      if (!force && trimmed === lastExecutedQueryRef.current) {
         setIsOpen(true);
+        setIsLoading(false);
         return;
       }
 
-      // Abort any ongoing request
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
@@ -177,40 +168,106 @@ export default function HotelAutocompleteSearch({
       setError(null);
 
       try {
-        // Concurrently query both Source 1 (MongoDB) and Source 2 (Google Places API)
-        const [mongoRes, discoverRes] = await Promise.all([
-          apiService.searchHotels(trimmed, {
-            limit: maxSuggestions,
-            signal: controller.signal,
-          }),
-          apiService.discoverHotels(trimmed, {
-            limit: maxSuggestions,
-            signal: controller.signal,
-          }),
-        ]);
+        const mongoPromise = includeRegistered
+          ? apiService.searchHotels(trimmed, { limit: maxSuggestions, signal: controller.signal })
+          : Promise.resolve({ success: true, data: [] });
 
-        // Ensure this response matches the most recent request
-        if (requestId !== latestRequestIdRef.current) {
+        const discoverPromise = apiService.discoverHotels(trimmed, {
+          limit: maxSuggestions,
+          signal: controller.signal,
+        });
+
+        const [mongoRes, discoverRes] = await Promise.all([mongoPromise, discoverPromise]);
+
+        if (requestId !== latestRequestIdRef.current || controller.signal.aborted) {
           return;
         }
-
         if (mongoRes?.aborted || discoverRes?.aborted) {
           return;
         }
 
-        // Process MongoDB Registered Hotels
-        const regList = (mongoRes && mongoRes.success && Array.isArray(mongoRes.data)) ? mongoRes.data : [];
+        const regList = includeRegistered && mongoRes?.success && Array.isArray(mongoRes.data)
+          ? mongoRes.data
+          : [];
         setRegisteredHotels(regList);
 
-        // Process Google Places Discovered Hotels
-        if (discoverRes && discoverRes.success) {
-          setIsGoogleConfigured(discoverRes.configured !== false);
-          setGoogleNoticeMessage(discoverRes.message || '');
-          setDiscoveredHotels(Array.isArray(discoverRes.data) ? discoverRes.data : []);
+        const backendProvider = discoverRes?.provider || discoverRes?.data?.[0]?.source || (discoverRes?.googleConfigured ? 'google_places' : 'none');
+        const backendHasDiscovery =
+          discoverRes?.success &&
+          discoverRes?.configured !== false &&
+          !discoverRes?.error &&
+          backendProvider &&
+          backendProvider !== 'none';
+
+        if (backendHasDiscovery) {
+          const backendResults = (discoverRes.data || []).map((item) => {
+            const parsed = parseAddressComponents(item.address || '');
+            return {
+              ...item,
+              city: item.city || parsed.city,
+              state: item.state || parsed.state,
+              country: item.country || parsed.country,
+              postalCode: item.postalCode || parsed.postalCode,
+              source: item.source || backendProvider,
+              isExternalDiscovery: true,
+            };
+          });
+          setDiscoveryEngine(backendProvider);
+          setIsGoogleConfigured(backendProvider === 'google_places');
+          setProviderNotice('');
+          setDiscoveredHotels(backendResults);
         } else {
-          setIsGoogleConfigured(discoverRes?.configured !== false);
-          setGoogleNoticeMessage(discoverRes?.message || discoverRes?.error || '');
-          setDiscoveredHotels([]);
+          // Backend Google/OSM discovery unconfigured or unreachable -> use live browser-safe Photon / OSM fallback
+          const extRes = await searchHotelByName(trimmed, {
+            limit: maxSuggestions,
+            signal: controller.signal,
+          });
+
+          if (requestId !== latestRequestIdRef.current || controller.signal.aborted) {
+            return;
+          }
+          if (extRes?.aborted) return;
+
+          if (extRes?.success && Array.isArray(extRes.results)) {
+            const resolvedSource = extRes.source || 'photon_komoot';
+            setDiscoveryEngine(resolvedSource);
+            setIsGoogleConfigured(resolvedSource === 'google_places');
+            setProviderNotice('');
+            setDiscoveredHotels(
+              extRes.results.map((item) => ({
+                id: item.placeId,
+                placeId: item.placeId,
+                name: item.mainText || item.name || trimmed,
+                title: item.mainText || item.name || trimmed,
+                address: item.address || item.description || '',
+                subtitle: item.secondaryText || '',
+                city: item.city || '',
+                state: item.state || '',
+                country: item.country || '',
+                postalCode: item.postalCode || '',
+                latitude: item.latitude ?? null,
+                longitude: item.longitude ?? null,
+                websiteUrl: item.websiteUrl || '',
+                phone: item.phone || '',
+                openingHours: item.openingHours || '',
+                extratags: item.extratags || {},
+                source: item.source || resolvedSource,
+                isExternalDiscovery: true,
+              }))
+            );
+          } else {
+            setDiscoveryEngine('none');
+            setIsGoogleConfigured(false);
+            setDiscoveredHotels([]);
+            setProviderNotice(
+              extRes?.error ||
+              discoverRes?.message ||
+              'External hotel discovery providers are currently unavailable. Continue typing to enter details manually.'
+            );
+            if (!mongoRes?.success && regList.length === 0) {
+              setError('Unable to reach hotel suggestion providers. You can enter hotel details manually.');
+            }
+          }
         }
 
         lastExecutedQueryRef.current = trimmed;
@@ -220,7 +277,8 @@ export default function HotelAutocompleteSearch({
       } catch (err) {
         if (err.name === 'AbortError') return;
         if (requestId === latestRequestIdRef.current) {
-          setError(`Search failed: ${err.message || 'Network error'}`);
+          setError(err.message || 'Network error while searching hotel suggestions.');
+          setHasSearched(true);
           setIsOpen(true);
         }
       } finally {
@@ -229,12 +287,12 @@ export default function HotelAutocompleteSearch({
         }
       }
     },
-    [maxSuggestions, registeredHotels.length, discoveredHotels.length]
+    [includeRegistered, maxSuggestions]
   );
 
-  // Handle live input change with 300ms debounce
   const handleChangeText = (text) => {
-    setQuery(text);
+    if (!isControlled) setInternalQuery(text);
+    if (onChangeText) onChangeText(text);
 
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
@@ -254,16 +312,17 @@ export default function HotelAutocompleteSearch({
     }
 
     setIsLoading(true);
+    setIsOpen(true);
     debounceTimerRef.current = setTimeout(() => {
       fetchSuggestions(trimmed);
-    }, 300);
+    }, 450);
   };
 
-  // Clear search input and state
   const handleClear = () => {
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     if (abortControllerRef.current) abortControllerRef.current.abort();
-    setQuery('');
+    if (!isControlled) setInternalQuery('');
+    if (onChangeText) onChangeText('');
     setRegisteredHotels([]);
     setDiscoveredHotels([]);
     setError(null);
@@ -275,20 +334,20 @@ export default function HotelAutocompleteSearch({
     if (inputRef.current) inputRef.current.focus();
   };
 
-  // Hotel selection handler
-  const handleSelectHotel = (hotel) => {
+  const handleSelectSuggestion = (hotel) => {
     if (!hotel) return;
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    const chosenName = hotel.name || hotel.title || hotel.hotelName || '';
     setIsOpen(false);
     setHighlightedIndex(-1);
-    setQuery(hotel.name || hotel.title || hotel.hotelName || '');
-    lastExecutedQueryRef.current = (hotel.name || hotel.title || hotel.hotelName || '').trim();
+    if (!isControlled) setInternalQuery(chosenName);
+    lastExecutedQueryRef.current = chosenName.trim();
 
     if (onSelectHotel) {
       onSelectHotel(hotel);
     }
   };
 
-  // Keyboard navigation
   const handleKeyDown = (e) => {
     const key = e.nativeEvent?.key || e.key;
     if (!key) return;
@@ -313,10 +372,10 @@ export default function HotelAutocompleteSearch({
     } else if (key === 'Enter') {
       if (isOpen && highlightedIndex >= 0 && allNavigableItems[highlightedIndex]) {
         if (e.preventDefault) e.preventDefault();
-        handleSelectHotel(allNavigableItems[highlightedIndex]);
+        handleSelectSuggestion(allNavigableItems[highlightedIndex]);
       } else if (!isOpen && query.trim().length >= 2) {
         if (e.preventDefault) e.preventDefault();
-        fetchSuggestions(query.trim());
+        fetchSuggestions(query.trim(), true);
       }
     } else if (key === 'Escape') {
       if (e.preventDefault) e.preventDefault();
@@ -325,15 +384,24 @@ export default function HotelAutocompleteSearch({
     }
   };
 
-  // Retry search
   const handleRetry = () => {
     if (query.trim().length >= 2) {
-      fetchSuggestions(query.trim());
+      fetchSuggestions(query.trim(), true);
     }
   };
 
-  const totalResultsCount = registeredHotels.length + discoveredHotels.length;
-  const showDropdown = isOpen && (totalResultsCount > 0 || hasSearched || error || isLoading || !isGoogleConfigured);
+  const totalResultsCount = (includeRegistered ? registeredHotels.length : 0) + discoveredHotels.length;
+  const showDropdown = isOpen && query.trim().length >= 2 && (totalResultsCount > 0 || hasSearched || error || isLoading);
+
+  const externalSourceLabel = discoveryEngine === 'google_places'
+    ? 'Google Places (Live)'
+    : discoveryEngine === 'osm_nominatim'
+      ? 'OpenStreetMap Nominatim'
+      : discoveryEngine === 'photon_komoot'
+        ? 'Komoot Photon (OSM)'
+        : discoveryEngine === 'none'
+          ? 'Provider Unavailable'
+          : 'External Directory';
 
   return (
     <View
@@ -345,90 +413,93 @@ export default function HotelAutocompleteSearch({
       <View
         style={[
           styles.inputContainer,
+          compact && styles.inputContainerCompact,
           isFocused && styles.inputContainerFocused,
-          isOpen && styles.inputContainerActiveDropdown,
+          showDropdown && styles.inputContainerActiveDropdown,
         ]}
       >
-        <Text style={styles.searchIcon}>⌕</Text>
+        <LucideIcon name="search" size={16} color={isFocused ? '#C5A46D' : '#807E78'} />
 
         <TextInput
           ref={inputRef}
-          style={styles.textInput}
+          style={[styles.textInput, compact && styles.textInputCompact]}
           value={query}
           onChangeText={handleChangeText}
           onFocus={() => {
             setIsFocused(true);
             if (query.trim().length >= 2) {
-              if (registeredHotels.length > 0 || discoveredHotels.length > 0 || hasSearched) {
+              if (totalResultsCount > 0 || hasSearched) {
                 setIsOpen(true);
               } else {
                 fetchSuggestions(query.trim());
               }
             }
           }}
-          onBlur={() => {
-            setIsFocused(false);
-          }}
+          onBlur={() => setIsFocused(false)}
           onKeyPress={handleKeyDown}
           placeholder={placeholder}
-          placeholderTextColor="#64748B"
-          autoCapitalize="none"
+          placeholderTextColor="#73716B"
+          autoCapitalize="words"
           autoCorrect={false}
           returnKeyType="search"
-          accessibilityLabel="Hotel Search Autocomplete"
+          accessibilityLabel="Hotel Name Search Autocomplete"
           accessibilityRole="search"
         />
 
-        {/* Loading Spinner in Input */}
         {isLoading && (
           <View style={styles.inputSpinnerWrapper}>
-            <ActivityIndicator size="small" color="#E2C082" />
+            <ActivityIndicator size="small" color="#C5A46D" />
           </View>
         )}
 
-        {/* Clear Button (✕) */}
         {query.length > 0 && !isLoading && (
           <TouchableOpacity
             onPress={handleClear}
             style={styles.clearButton}
             accessibilityLabel="Clear hotel search"
-            activeOpacity={0.7}
+            activeOpacity={0.75}
           >
-            <Text style={styles.clearButtonText}>✕</Text>
+            <LucideIcon name="x" size={12} color="#A5A39D" />
           </TouchableOpacity>
         )}
       </View>
 
-      {/* Google-Style Dropdown Suggestions with 2 Clearly Labelled Sections */}
+      {/* Integrated Search Suggestion Panel */}
       {showDropdown && (
         <View style={styles.dropdown}>
-          {/* Dropdown Master Header */}
+          {/* Dropdown Header */}
           <View style={styles.dropdownHeader}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <View style={styles.headerDot} />
               <Text style={styles.dropdownHeaderText}>
-                HOTEL DISCOVERY DIRECTORY {totalResultsCount > 0 ? `(${totalResultsCount} MATCHES)` : ''}
+                {isLoading
+                  ? 'SEARCHING HOTEL DIRECTORIES...'
+                  : `HOTEL SUGGESTIONS ${totalResultsCount > 0 ? `(${totalResultsCount})` : ''}`}
               </Text>
             </View>
-            <Text style={styles.keyboardHintText}>
-              ↑ ↓ navigate • ↵ Enter select • Esc close
-            </Text>
+            <TouchableOpacity
+              onPress={() => setIsOpen(false)}
+              style={styles.closeDropdownBtn}
+              activeOpacity={0.75}
+            >
+              <Text style={styles.closeDropdownText}>Close</Text>
+            </TouchableOpacity>
           </View>
 
-          {/* Loading state inside dropdown */}
+          {/* Loading State when list empty */}
           {isLoading && totalResultsCount === 0 && (
             <View style={styles.centerStatusBox}>
-              <ActivityIndicator size="small" color="#E2C082" />
-              <Text style={styles.statusText}>Searching MongoDB & Google Places...</Text>
+              <ActivityIndicator size="small" color="#C5A46D" />
+              <Text style={styles.statusText}>Searching real-world hotel records...</Text>
             </View>
           )}
 
-          {/* Error State */}
+          {/* Error Banner */}
           {!isLoading && error && (
             <View style={styles.errorBox}>
-              <Text style={styles.errorIcon}>⚠️</Text>
+              <LucideIcon name="alert-triangle" size={18} color="#D9534F" />
               <View style={{ flex: 1 }}>
-                <Text style={styles.errorTitle}>Search Request Failed</Text>
+                <Text style={styles.errorTitle}>Suggestion Lookup Unavailable</Text>
                 <Text style={styles.errorSubtitle}>{error}</Text>
               </View>
               <TouchableOpacity style={styles.retryButton} onPress={handleRetry} activeOpacity={0.8}>
@@ -443,169 +514,170 @@ export default function HotelAutocompleteSearch({
             keyboardShouldPersistTaps="always"
             nestedScrollEnabled={true}
           >
-            {/* ============================================================= */}
-            {/* SECTION 1: REGISTERED HOTELS (MongoDB)                         */}
-            {/* ============================================================= */}
-            <View style={styles.sectionHeaderBanner}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text style={styles.sectionBadgeIcon}>🏢</Text>
-                <Text style={styles.sectionTitleText}>REGISTERED HOTELS</Text>
-                <View style={styles.sectionSourceTag}>
-                  <Text style={styles.sectionSourceTagText}>MongoDB database</Text>
-                </View>
-              </View>
-              <Text style={styles.sectionCounterText}>
-                {registeredHotels.length} {registeredHotels.length === 1 ? 'hotel' : 'hotels'}
-              </Text>
-            </View>
-
-            {registeredHotels.length > 0 ? (
-              registeredHotels.map((hotel, idx) => {
-                const globalIndex = idx;
-                const isHighlighted = globalIndex === highlightedIndex;
-                const hotelName = hotel.name || hotel.title || hotel.hotelName || 'Untitled Hotel';
-                const hotelCity = hotel.city || 'City Registered';
-                const hotelAddress = hotel.address || hotel.hotelAddress || '';
-                const locationText = [hotelCity, hotelAddress].filter(Boolean).join(' • ');
-                const thumbnailUri = hotel.imageLink || (hotel.images && hotel.images[0]) || '';
-                const status = (hotel.status || 'approved').toLowerCase();
-                const isApproved = status === 'approved';
-                const isPending = status === 'pending';
-
-                return (
-                  <TouchableOpacity
-                    key={`mongo-${hotel.hotelPropertyId || hotel.id || idx}`}
-                    style={[
-                      styles.suggestionItem,
-                      isHighlighted && styles.suggestionItemHighlighted,
-                    ]}
-                    onPress={() => handleSelectHotel(hotel)}
-                    onMouseEnter={() => setHighlightedIndex(globalIndex)}
-                    activeOpacity={0.75}
-                  >
-                    {/* Thumbnail */}
-                    <View style={styles.thumbnailWrapper}>
-                      {thumbnailUri ? (
-                        <Image source={{ uri: thumbnailUri }} style={styles.thumbnail} resizeMode="cover" />
-                      ) : (
-                        <View style={styles.thumbnailFallback}>
-                          <Text style={styles.thumbnailFallbackIcon}>🏨</Text>
-                        </View>
-                      )}
+            {/* SECTION 1: REGISTERED HOTELS (MongoDB) */}
+            {includeRegistered && (registeredHotels.length > 0 || (!isLoading && hasSearched)) && (
+              <>
+                <View style={styles.sectionHeaderBanner}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <LucideIcon name="building-2" size={13} color="#C5A46D" />
+                    <Text style={styles.sectionTitleText}>REGISTERED IN PORTAL</Text>
+                    <View style={styles.sectionSourceTag}>
+                      <Text style={styles.sectionSourceTagText}>MongoDB</Text>
                     </View>
-
-                    {/* Details */}
-                    <View style={styles.itemDetails}>
-                      <View style={styles.itemTitleRow}>
-                        <HighlightedText
-                          text={hotelName}
-                          query={query}
-                          baseStyle={styles.hotelName}
-                          highlightStyle={styles.highlightedText}
-                        />
-
-                        {/* Status Badge */}
-                        <View
-                          style={[
-                            styles.statusBadge,
-                            isApproved
-                              ? styles.statusApproved
-                              : isPending
-                              ? styles.statusPending
-                              : styles.statusRejected,
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.statusBadgeText,
-                              isApproved
-                                ? styles.statusApprovedText
-                                : isPending
-                                ? styles.statusPendingText
-                                : styles.statusRejectedText,
-                            ]}
-                          >
-                            {status.toUpperCase()}
-                          </Text>
-                        </View>
-                      </View>
-
-                      <Text style={styles.locationText} numberOfLines={1}>
-                        📍 {locationText}
-                      </Text>
-
-                      <View style={styles.metaRow}>
-                        <Text style={styles.ratingText}>
-                          ★ {hotel.rating ? Number(hotel.rating).toFixed(1) : '4.9'}
-                        </Text>
-                        {hotel.pricePerNight ? (
-                          <Text style={styles.priceText}>• {hotel.pricePerNight}</Text>
-                        ) : null}
-                        <View style={styles.registeredPill}>
-                          <Text style={styles.registeredPillText}>✓ In Database</Text>
-                        </View>
-                      </View>
-                    </View>
-
-                    {/* Action Arrow */}
-                    <View style={[styles.arrowContainer, isHighlighted && styles.arrowContainerActive]}>
-                      <Text style={[styles.arrowText, isHighlighted && styles.arrowTextActive]}>➔</Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })
-            ) : (
-              !isLoading && (
-                <View style={styles.emptySectionBox}>
-                  <Text style={styles.emptySectionText}>
-                    No registered hotels matching "{query.trim()}" in MongoDB database.
+                  </View>
+                  <Text style={styles.sectionCounterText}>
+                    {registeredHotels.length} {registeredHotels.length === 1 ? 'match' : 'matches'}
                   </Text>
                 </View>
-              )
+
+                {registeredHotels.length > 0 ? (
+                  registeredHotels.map((hotel, idx) => {
+                    const globalIndex = idx;
+                    const isHighlighted = globalIndex === highlightedIndex;
+                    const hotelName = hotel.name || hotel.title || hotel.hotelName || 'Untitled Hotel';
+                    const hotelCity = hotel.city || '';
+                    const hotelAddress = hotel.address || hotel.hotelAddress || '';
+                    const locationText = [hotelCity, hotelAddress].filter(Boolean).join(' • ') || 'Registered Property';
+                    const thumbnailUri = hotel.imageLink || (hotel.images && hotel.images[0]) || '';
+                    const status = (hotel.status || 'approved').toLowerCase();
+                    const isApproved = status === 'approved';
+                    const isPending = status === 'pending';
+
+                    return (
+                      <TouchableOpacity
+                        key={`mongo-${hotel.hotelPropertyId || hotel.id || idx}`}
+                        style={[
+                          styles.suggestionItem,
+                          isHighlighted && styles.suggestionItemHighlighted,
+                        ]}
+                        onPress={() => handleSelectSuggestion(hotel)}
+                        onMouseEnter={() => setHighlightedIndex(globalIndex)}
+                        activeOpacity={0.75}
+                      >
+                        <View style={styles.thumbnailWrapper}>
+                          {thumbnailUri ? (
+                            <Image source={{ uri: thumbnailUri }} style={styles.thumbnail} resizeMode="cover" />
+                          ) : (
+                            <View style={styles.thumbnailFallback}>
+                              <LucideIcon name="hotel" size={18} color="#C5A46D" />
+                            </View>
+                          )}
+                        </View>
+
+                        <View style={styles.itemDetails}>
+                          <View style={styles.itemTitleRow}>
+                            <HighlightedText
+                              text={hotelName}
+                              query={query}
+                              baseStyle={styles.hotelName}
+                              highlightStyle={styles.highlightedText}
+                            />
+                            <View
+                              style={[
+                                styles.statusBadge,
+                                isApproved
+                                  ? styles.statusApproved
+                                  : isPending
+                                  ? styles.statusPending
+                                  : styles.statusRejected,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.statusBadgeText,
+                                  isApproved
+                                    ? styles.statusApprovedText
+                                    : isPending
+                                    ? styles.statusPendingText
+                                    : styles.statusRejectedText,
+                                ]}
+                              >
+                                {status.toUpperCase()}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <View style={styles.locationLineRow}>
+                            <LucideIcon name="map-pin" size={11} color="#807E78" />
+                            <Text style={styles.locationText} numberOfLines={1}>
+                              {locationText}
+                            </Text>
+                          </View>
+
+                          <View style={styles.metaRow}>
+                            {hotel.rating != null ? (
+                              <View style={styles.inlineMeta}>
+                                <LucideIcon name="star" size={11} color="#C5A46D" />
+                                <Text style={styles.ratingText}>{Number(hotel.rating).toFixed(1)}</Text>
+                              </View>
+                            ) : null}
+                            {hotel.pricePerNight ? (
+                              <Text style={styles.priceText}>{hotel.pricePerNight}</Text>
+                            ) : null}
+                            <View style={styles.registeredPill}>
+                              <LucideIcon name="check" size={10} color="#4E9F76" />
+                              <Text style={styles.registeredPillText}>Registered</Text>
+                            </View>
+                          </View>
+                        </View>
+
+                        <View style={[styles.arrowContainer, isHighlighted && styles.arrowContainerActive]}>
+                          <LucideIcon
+                            name="chevron-right"
+                            size={14}
+                            color={isHighlighted ? '#101114' : '#A5A39D'}
+                          />
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })
+                ) : (
+                  <View style={styles.emptySectionBox}>
+                    <Text style={styles.emptySectionText}>
+                      No existing properties match "{query.trim()}" in MongoDB.
+                    </Text>
+                  </View>
+                )}
+              </>
             )}
 
-            {/* ============================================================= */}
-            {/* SECTION 2: DISCOVER HOTELS (Google Places API)                 */}
-            {/* ============================================================= */}
+            {/* SECTION 2: EXTERNAL HOTEL DISCOVERY (Google Places or OpenStreetMap Live) */}
             <View style={[styles.sectionHeaderBanner, styles.sectionHeaderBannerExternal]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text style={styles.sectionBadgeIcon}>🌐</Text>
+                <LucideIcon name="globe" size={13} color="#C5A46D" />
                 <Text style={styles.sectionTitleText}>DISCOVER HOTELS</Text>
-                <View style={[styles.sectionSourceTag, styles.sectionSourceTagGoogle]}>
-                  <Text style={styles.sectionSourceTagTextGoogle}>Google Places API</Text>
+                <View style={[styles.sectionSourceTag, styles.sectionSourceTagGold]}>
+                  <Text style={styles.sectionSourceTagTextGold}>{externalSourceLabel}</Text>
                 </View>
               </View>
               <Text style={styles.sectionCounterText}>
-                {isGoogleConfigured ? `${discoveredHotels.length} discovered` : 'Not Configured'}
+                {discoveredHotels.length} {discoveredHotels.length === 1 ? 'result' : 'results'}
               </Text>
             </View>
 
-            {/* Google Places API Not Configured Notice */}
-            {!isGoogleConfigured ? (
-              <View style={styles.googleNotConfiguredBox}>
-                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
-                  <Text style={{ fontSize: 18 }}>ℹ️</Text>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.googleNotConfiguredTitle}>Google Places API Key Required</Text>
-                    <Text style={styles.googleNotConfiguredText}>
-                      To discover and import hotels worldwide (e.g. Taj, Marriott, Hyatt) directly from Google, add your API key to:
-                    </Text>
-                    <View style={styles.codeSnippetBox}>
-                      <Text style={styles.codeSnippetText}>backend/.env ➔ GOOGLE_PLACES_API_KEY=your_key_here</Text>
-                    </View>
-                    <Text style={styles.googleNotConfiguredSubtext}>
-                      MongoDB database search remains 100% active and functional.
-                    </Text>
-                  </View>
-                </View>
+            {/* Show non-blocking notice ONLY when external providers are actually unreachable */}
+            {discoveryEngine === 'none' && hasSearched && !isLoading && (
+              <View style={styles.providerNoticeBanner}>
+                <LucideIcon name="info" size={13} color="#C5A46D" />
+                <Text style={styles.providerNoticeText}>
+                  {providerNotice || 'External hotel discovery providers could not be reached right now. Continue typing to register hotel details manually.'}
+                </Text>
               </View>
-            ) : discoveredHotels.length > 0 ? (
+            )}
+
+            {discoveredHotels.length > 0 ? (
               discoveredHotels.map((hotel, idx) => {
-                const globalIndex = registeredHotels.length + idx;
+                const globalIndex = (includeRegistered ? registeredHotels.length : 0) + idx;
                 const isHighlighted = globalIndex === highlightedIndex;
                 const hotelName = hotel.name || hotel.title || 'Discovered Hotel';
-                const hotelAddress = hotel.address || hotel.city || 'Address available';
+                const cityCountry = [hotel.city, hotel.country].filter(Boolean).join(', ');
+                const hotelAddress = hotel.address || cityCountry || 'Address details not listed by provider';
                 const isAlreadyInDb = hotel.isRegistered;
+                const itemSourceLabel = hotel.source === 'google_places'
+                  ? 'Google Places'
+                  : hotel.source === 'photon_komoot'
+                    ? 'Komoot Photon'
+                    : 'Nominatim (OSM)';
 
                 return (
                   <TouchableOpacity
@@ -615,22 +687,20 @@ export default function HotelAutocompleteSearch({
                       styles.suggestionItemExternal,
                       isHighlighted && styles.suggestionItemHighlighted,
                     ]}
-                    onPress={() => handleSelectHotel({ ...hotel, isExternalDiscovery: true })}
+                    onPress={() => handleSelectSuggestion({ ...hotel, isExternalDiscovery: true })}
                     onMouseEnter={() => setHighlightedIndex(globalIndex)}
                     activeOpacity={0.75}
                   >
-                    {/* Thumbnail */}
                     <View style={[styles.thumbnailWrapper, styles.thumbnailWrapperExternal]}>
                       {hotel.imageLink ? (
                         <Image source={{ uri: hotel.imageLink }} style={styles.thumbnail} resizeMode="cover" />
                       ) : (
                         <View style={styles.thumbnailFallbackExternal}>
-                          <Text style={{ fontSize: 20 }}>🌐</Text>
+                          <LucideIcon name="hotel" size={18} color="#C5A46D" />
                         </View>
                       )}
                     </View>
 
-                    {/* Details */}
                     <View style={styles.itemDetails}>
                       <View style={styles.itemTitleRow}>
                         <HighlightedText
@@ -639,36 +709,54 @@ export default function HotelAutocompleteSearch({
                           baseStyle={styles.hotelName}
                           highlightStyle={styles.highlightedText}
                         />
-
                         {isAlreadyInDb ? (
                           <View style={styles.alreadyRegisteredBadge}>
-                            <Text style={styles.alreadyRegisteredText}>ALREADY IN PORTAL</Text>
+                            <Text style={styles.alreadyRegisteredText}>IN PORTAL</Text>
                           </View>
                         ) : (
                           <View style={styles.addToPortalBadge}>
-                            <Text style={styles.addToPortalText}>+ ADD TO PORTAL</Text>
+                            <LucideIcon name="plus" size={10} color="#C5A46D" />
+                            <Text style={styles.addToPortalText}>SELECT</Text>
                           </View>
                         )}
                       </View>
 
-                      <Text style={styles.locationText} numberOfLines={1}>
-                        📍 {hotelAddress}
-                      </Text>
+                      <View style={styles.locationLineRow}>
+                        <LucideIcon name="map-pin" size={11} color="#807E78" />
+                        <Text style={styles.locationText} numberOfLines={1}>
+                          {hotelAddress}
+                        </Text>
+                      </View>
 
                       <View style={styles.metaRow}>
+                        {cityCountry ? (
+                          <Text style={styles.priceText} numberOfLines={1}>
+                            {cityCountry}
+                          </Text>
+                        ) : null}
                         {hotel.rating ? (
-                          <Text style={styles.ratingText}>★ {Number(hotel.rating).toFixed(1)}</Text>
-                        ) : (
-                          <Text style={styles.ratingText}>Google Verified</Text>
-                        )}
-                        <Text style={styles.priceText}>• Google Places</Text>
-                        <Text style={styles.idBadgeText}>Place ID: {hotel.placeId?.slice(0, 16)}...</Text>
+                          <View style={styles.inlineMeta}>
+                            <LucideIcon name="star" size={11} color="#C5A46D" />
+                            <Text style={styles.ratingText}>{Number(hotel.rating).toFixed(1)}</Text>
+                          </View>
+                        ) : null}
+                        {hotel.latitude != null && hotel.longitude != null ? (
+                          <Text style={styles.priceText}>
+                            GPS {Number(hotel.latitude).toFixed(3)}, {Number(hotel.longitude).toFixed(3)}
+                          </Text>
+                        ) : null}
+                        <Text style={styles.idBadgeText}>
+                          {itemSourceLabel}
+                        </Text>
                       </View>
                     </View>
 
-                    {/* Action Arrow */}
                     <View style={[styles.arrowContainer, isHighlighted && styles.arrowContainerActive]}>
-                      <Text style={[styles.arrowText, isHighlighted && styles.arrowTextActive]}>＋</Text>
+                      <LucideIcon
+                        name="plus"
+                        size={14}
+                        color={isHighlighted ? '#101114' : '#C5A46D'}
+                      />
                     </View>
                   </TouchableOpacity>
                 );
@@ -677,17 +765,16 @@ export default function HotelAutocompleteSearch({
               !isLoading && hasSearched && (
                 <View style={styles.emptySectionBox}>
                   <Text style={styles.emptySectionText}>
-                    No external hotels found matching "{query.trim()}" on Google Places.
+                    No hotel suggestions found for "{query.trim()}". You can continue entering hotel details manually below.
                   </Text>
                 </View>
               )
             )}
           </ScrollView>
 
-          {/* Dropdown Footer */}
           <View style={styles.dropdownFooter}>
             <Text style={styles.footerNoteText}>
-              Dual Engine Search: MongoDB Database + Google Places API Discovery
+              Select a verified hotel to populate details or continue typing for manual registration
             </Text>
           </View>
         </View>
@@ -701,48 +788,47 @@ const styles = StyleSheet.create({
     position: 'relative',
     width: '100%',
     zIndex: 1000,
-    marginBottom: 8,
+    marginBottom: 4,
   },
   inputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#121520',
+    backgroundColor: '#15161A',
     borderRadius: 10,
-    borderWidth: 1.5,
-    borderColor: '#2A2E45',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
     paddingHorizontal: 14,
-    height: 48,
+    height: 46,
     gap: 10,
     ...(Platform.OS === 'web'
       ? { transition: 'border-color 0.15s ease, box-shadow 0.15s ease' }
       : {}),
   },
+  inputContainerCompact: {
+    height: 42,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+  },
   inputContainerFocused: {
-    borderColor: '#E2C082',
-    shadowColor: '#E2C082',
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
+    borderColor: '#C5A46D',
   },
   inputContainerActiveDropdown: {
     borderBottomLeftRadius: 0,
     borderBottomRightRadius: 0,
-    borderColor: '#E2C082',
-  },
-  searchIcon: {
-    color: '#E2C082',
-    fontSize: 18,
-    fontWeight: '700',
+    borderColor: '#C5A46D',
   },
   textInput: {
     flex: 1,
-    color: '#F8FAFC',
-    fontSize: 14,
+    color: '#F2EFE8',
+    fontSize: 13.5,
     fontWeight: '500',
     paddingVertical: 0,
     paddingHorizontal: 0,
     height: '100%',
     outlineStyle: 'none',
+  },
+  textInputCompact: {
+    fontSize: 13,
   },
   inputSpinnerWrapper: {
     paddingHorizontal: 4,
@@ -751,33 +837,29 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    backgroundColor: '#25262B',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  clearButtonText: {
-    color: '#CBD5E1',
-    fontSize: 12,
-    fontWeight: '700',
-    lineHeight: 14,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
   },
   dropdown: {
     position: 'absolute',
     top: '100%',
     left: 0,
     right: 0,
-    backgroundColor: '#121520',
+    backgroundColor: '#15161A',
     borderBottomLeftRadius: 10,
     borderBottomRightRadius: 10,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderTopWidth: 0,
-    borderColor: '#E2C082',
+    borderColor: '#C5A46D',
     shadowColor: '#000',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.65,
-    shadowRadius: 18,
-    elevation: 20,
-    zIndex: 2000,
+    shadowOffset: { width: 0, height: 12 },
+    shadowOpacity: 0.75,
+    shadowRadius: 20,
+    elevation: 24,
+    zIndex: 2500,
     overflow: 'hidden',
   },
   dropdownHeader: {
@@ -785,30 +867,39 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    backgroundColor: '#191D2E',
+    paddingVertical: 8,
+    backgroundColor: '#1C1D21',
     borderBottomWidth: 1,
-    borderBottomColor: '#252A40',
+    borderBottomColor: '#2A2B31',
   },
   headerDot: {
     width: 7,
     height: 7,
     borderRadius: 3.5,
-    backgroundColor: '#22C55E',
+    backgroundColor: '#4E9F76',
   },
   dropdownHeaderText: {
-    color: '#E2C082',
+    color: '#C5A46D',
     fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.5,
+    fontWeight: '800',
+    letterSpacing: 0.6,
   },
-  keyboardHintText: {
-    color: '#64748B',
-    fontSize: 10,
-    fontWeight: '500',
+  closeDropdownBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 4,
+    backgroundColor: '#25262B',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    ...(Platform.OS === 'web' ? { cursor: 'pointer' } : {}),
+  },
+  closeDropdownText: {
+    color: '#A5A39D',
+    fontSize: 11,
+    fontWeight: '600',
   },
   suggestionsScroll: {
-    maxHeight: 420,
+    maxHeight: 360,
   },
   sectionHeaderBanner: {
     flexDirection: 'row',
@@ -816,109 +907,82 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 14,
     paddingVertical: 7,
-    backgroundColor: '#161A2B',
+    backgroundColor: '#1C1D21',
     borderTopWidth: 1,
     borderBottomWidth: 1,
-    borderColor: '#22283E',
+    borderColor: '#2A2B31',
   },
   sectionHeaderBannerExternal: {
-    backgroundColor: '#131B2A',
-    borderTopColor: '#2B3855',
-  },
-  sectionBadgeIcon: {
-    fontSize: 13,
+    backgroundColor: '#18191D',
   },
   sectionTitleText: {
-    color: '#E2C082',
+    color: '#F2EFE8',
     fontSize: 11,
     fontWeight: '800',
-    letterSpacing: 0.5,
+    letterSpacing: 0.6,
   },
   sectionSourceTag: {
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
-    backgroundColor: 'rgba(34, 197, 94, 0.15)',
+    backgroundColor: 'rgba(78, 159, 118, 0.12)',
     borderWidth: 1,
-    borderColor: 'rgba(34, 197, 94, 0.3)',
+    borderColor: 'rgba(78, 159, 118, 0.3)',
   },
   sectionSourceTagText: {
-    color: '#4ADE80',
-    fontSize: 9,
+    color: '#4E9F76',
+    fontSize: 9.5,
     fontWeight: '700',
   },
-  sectionSourceTagGoogle: {
-    backgroundColor: 'rgba(59, 130, 246, 0.15)',
-    borderColor: 'rgba(59, 130, 246, 0.35)',
+  sectionSourceTagGold: {
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderColor: 'rgba(197, 164, 109, 0.35)',
   },
-  sectionSourceTagTextGoogle: {
-    color: '#60A5FA',
-    fontSize: 9,
+  sectionSourceTagTextGold: {
+    color: '#C5A46D',
+    fontSize: 9.5,
     fontWeight: '700',
   },
   sectionCounterText: {
-    color: '#94A3B8',
-    fontSize: 10,
+    color: '#A5A39D',
+    fontSize: 10.5,
     fontWeight: '600',
   },
   emptySectionBox: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    backgroundColor: 'rgba(15, 23, 42, 0.3)',
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: '#15161A',
   },
   emptySectionText: {
-    color: '#64748B',
-    fontSize: 11,
-    fontStyle: 'italic',
-  },
-  googleNotConfiguredBox: {
-    padding: 14,
-    backgroundColor: '#161928',
-    borderLeftWidth: 3,
-    borderLeftColor: '#3B82F6',
-    marginHorizontal: 10,
-    marginVertical: 8,
-    borderRadius: 6,
-  },
-  googleNotConfiguredTitle: {
-    color: '#93C5FD',
+    color: '#A5A39D',
     fontSize: 12,
-    fontWeight: '700',
-    marginBottom: 4,
+    lineHeight: 17,
   },
-  googleNotConfiguredText: {
-    color: '#CBD5E1',
+  providerNoticeBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: 'rgba(197, 164, 109, 0.08)',
+    borderBottomWidth: 1,
+    borderBottomColor: '#2A2B31',
+  },
+  providerNoticeText: {
+    flex: 1,
+    color: '#A5A39D',
     fontSize: 11,
-    lineHeight: 16,
-  },
-  codeSnippetBox: {
-    backgroundColor: '#0A0C14',
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 4,
-    marginVertical: 6,
-    borderWidth: 1,
-    borderColor: '#242B42',
-  },
-  codeSnippetText: {
-    color: '#FCD34D',
-    fontSize: 10,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-  },
-  googleNotConfiguredSubtext: {
-    color: '#86EFAC',
-    fontSize: 10,
-    fontWeight: '600',
+    lineHeight: 15,
   },
   suggestionItem: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingVertical: 11,
     gap: 12,
-    backgroundColor: '#121520',
+    backgroundColor: '#15161A',
     borderBottomWidth: 1,
-    borderBottomColor: '#1E2336',
+    borderBottomColor: '#2A2B31',
     borderLeftWidth: 3,
     borderLeftColor: 'transparent',
     ...(Platform.OS === 'web'
@@ -926,23 +990,24 @@ const styles = StyleSheet.create({
       : {}),
   },
   suggestionItemExternal: {
-    backgroundColor: '#101422',
+    backgroundColor: '#15161A',
   },
   suggestionItemHighlighted: {
-    backgroundColor: '#1C2133',
-    borderLeftColor: '#E2C082',
+    backgroundColor: '#25262B',
+    borderLeftColor: '#C5A46D',
   },
   thumbnailWrapper: {
-    width: 46,
-    height: 46,
+    width: 44,
+    height: 44,
     borderRadius: 8,
     overflow: 'hidden',
-    backgroundColor: '#0A0C14',
+    backgroundColor: '#101114',
     borderWidth: 1,
-    borderColor: '#2A2E45',
+    borderColor: '#2A2B31',
+    flexShrink: 0,
   },
   thumbnailWrapperExternal: {
-    borderColor: '#2A3B58',
+    borderColor: 'rgba(197, 164, 109, 0.25)',
   },
   thumbnail: {
     width: '100%',
@@ -952,20 +1017,18 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#1A1E2E',
+    backgroundColor: '#1C1D21',
   },
   thumbnailFallbackExternal: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#152136',
-  },
-  thumbnailFallbackIcon: {
-    fontSize: 20,
+    backgroundColor: '#1C1D21',
   },
   itemDetails: {
     flex: 1,
-    gap: 2,
+    minWidth: 0,
+    gap: 3,
   },
   itemTitleRow: {
     flexDirection: 'row',
@@ -974,169 +1037,173 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   hotelName: {
-    color: '#F1F5F9',
-    fontSize: 13,
-    fontWeight: '600',
+    color: '#F2EFE8',
+    fontSize: 13.5,
+    fontWeight: '700',
     flex: 1,
   },
   highlightedText: {
-    color: '#FDE047',
+    color: '#D8BD8A',
     fontWeight: '800',
-    backgroundColor: 'rgba(234, 179, 8, 0.22)',
+    backgroundColor: 'rgba(197, 164, 109, 0.18)',
     borderRadius: 2,
-    paddingHorizontal: 2,
+  },
+  locationLineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   locationText: {
-    color: '#94A3B8',
-    fontSize: 11,
-    marginTop: 1,
+    color: '#A5A39D',
+    fontSize: 11.5,
+    flex: 1,
   },
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginTop: 2,
+    marginTop: 1,
+    flexWrap: 'wrap',
+  },
+  inlineMeta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
   },
   ratingText: {
-    color: '#E2C082',
-    fontSize: 10,
+    color: '#C5A46D',
+    fontSize: 11,
     fontWeight: '700',
   },
   priceText: {
-    color: '#CBD5E1',
-    fontSize: 10,
+    color: '#A5A39D',
+    fontSize: 10.5,
   },
   idBadgeText: {
-    color: '#64748B',
-    fontSize: 9,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    color: '#73716B',
+    fontSize: 10.5,
+    fontWeight: '600',
   },
   registeredPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
     paddingHorizontal: 6,
     paddingVertical: 1,
-    borderRadius: 3,
-    backgroundColor: 'rgba(34, 197, 94, 0.12)',
+    borderRadius: 4,
+    backgroundColor: 'rgba(78, 159, 118, 0.12)',
   },
   registeredPillText: {
-    color: '#86EFAC',
-    fontSize: 9,
+    color: '#4E9F76',
+    fontSize: 9.5,
     fontWeight: '700',
   },
   alreadyRegisteredBadge: {
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
-    backgroundColor: 'rgba(34, 197, 94, 0.15)',
+    backgroundColor: 'rgba(78, 159, 118, 0.14)',
     borderWidth: 1,
-    borderColor: 'rgba(34, 197, 94, 0.35)',
+    borderColor: 'rgba(78, 159, 118, 0.35)',
   },
   alreadyRegisteredText: {
-    color: '#4ADE80',
-    fontSize: 9,
+    color: '#4E9F76',
+    fontSize: 9.5,
     fontWeight: '800',
   },
   addToPortalBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
     borderRadius: 4,
-    backgroundColor: 'rgba(226, 192, 130, 0.15)',
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
     borderWidth: 1,
-    borderColor: '#E2C082',
+    borderColor: 'rgba(197, 164, 109, 0.45)',
   },
   addToPortalText: {
-    color: '#E2C082',
-    fontSize: 9,
+    color: '#C5A46D',
+    fontSize: 9.5,
     fontWeight: '800',
-    letterSpacing: 0.3,
+    letterSpacing: 0.4,
   },
   statusBadge: {
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
+    borderWidth: 1,
   },
   statusApproved: {
-    backgroundColor: 'rgba(34, 197, 94, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(34, 197, 94, 0.35)',
+    backgroundColor: 'rgba(78, 159, 118, 0.14)',
+    borderColor: 'rgba(78, 159, 118, 0.35)',
   },
   statusApprovedText: {
-    color: '#4ADE80',
-    fontSize: 9,
+    color: '#4E9F76',
+    fontSize: 9.5,
     fontWeight: '700',
   },
   statusPending: {
-    backgroundColor: 'rgba(245, 158, 11, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(245, 158, 11, 0.35)',
+    backgroundColor: 'rgba(212, 154, 61, 0.14)',
+    borderColor: 'rgba(212, 154, 61, 0.35)',
   },
   statusPendingText: {
-    color: '#FBBF24',
-    fontSize: 9,
+    color: '#D49A3D',
+    fontSize: 9.5,
     fontWeight: '700',
   },
   statusRejected: {
-    backgroundColor: 'rgba(239, 68, 68, 0.15)',
-    borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.35)',
+    backgroundColor: 'rgba(217, 83, 79, 0.14)',
+    borderColor: 'rgba(217, 83, 79, 0.35)',
   },
   statusRejectedText: {
-    color: '#F87171',
-    fontSize: 9,
+    color: '#D9534F',
+    fontSize: 9.5,
     fontWeight: '700',
   },
   arrowContainer: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    backgroundColor: '#1C1D21',
     borderWidth: 1,
-    borderColor: '#23283E',
+    borderColor: '#2A2B31',
+    flexShrink: 0,
   },
   arrowContainerActive: {
-    backgroundColor: '#E2C082',
-    borderColor: '#E2C082',
-  },
-  arrowText: {
-    color: '#94A3B8',
-    fontSize: 12,
-  },
-  arrowTextActive: {
-    color: '#0A0D14',
-    fontWeight: '800',
+    backgroundColor: '#C5A46D',
+    borderColor: '#C5A46D',
   },
   centerStatusBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 10,
-    paddingVertical: 24,
+    paddingVertical: 20,
   },
   statusText: {
-    color: '#E2C082',
-    fontSize: 12,
+    color: '#C5A46D',
+    fontSize: 12.5,
     fontWeight: '600',
   },
   errorBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 14,
-    gap: 12,
-    backgroundColor: '#2A141A',
+    padding: 12,
+    gap: 10,
+    backgroundColor: 'rgba(217, 83, 79, 0.1)',
     borderLeftWidth: 3,
-    borderLeftColor: '#EF4444',
-  },
-  errorIcon: {
-    fontSize: 20,
+    borderLeftColor: '#D9534F',
   },
   errorTitle: {
-    color: '#FCA5A5',
+    color: '#F2EFE8',
     fontSize: 12,
     fontWeight: '700',
   },
   errorSubtitle: {
-    color: '#F87171',
+    color: '#D9534F',
     fontSize: 11,
     marginTop: 2,
   },
@@ -1144,7 +1211,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,
-    backgroundColor: '#EF4444',
+    backgroundColor: '#D9534F',
   },
   retryButtonText: {
     color: '#FFFFFF',
@@ -1153,15 +1220,15 @@ const styles = StyleSheet.create({
   },
   dropdownFooter: {
     paddingHorizontal: 14,
-    paddingVertical: 8,
-    backgroundColor: '#0F121C',
+    paddingVertical: 7,
+    backgroundColor: '#101114',
     borderTopWidth: 1,
-    borderTopColor: '#1F2436',
+    borderTopColor: '#2A2B31',
     alignItems: 'center',
   },
   footerNoteText: {
-    color: '#64748B',
-    fontSize: 10,
+    color: '#73716B',
+    fontSize: 10.5,
     fontWeight: '500',
   },
 });

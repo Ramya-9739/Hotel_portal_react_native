@@ -19,6 +19,7 @@ import { LANGUAGES, TRANSLATIONS } from '../data/translations';
 export default function WeatherConciergeBar({
   currentLanguage = 'en',
   onLanguageChange,
+  weather = null,
 }) {
   const { width } = useWindowDimensions();
   const isCompact = width < 768;
@@ -68,32 +69,18 @@ export default function WeatherConciergeBar({
 
   return (
     <View style={styles.barContainer}>
-      {/* Left: Atmospheric Weather & Sunset Indicators */}
+      {/* Left: Atmospheric Weather Indicators (strictly genuine data or neutral unavailable state) */}
       <View style={styles.weatherLeft}>
-        <View style={styles.weatherItem}>
-          <Text style={styles.weatherGlyph}>☼</Text>
-          <Text style={styles.tempText}>29°C</Text>
-          <Text style={styles.weatherCondition}>{t.weatherSunny}</Text>
-        </View>
-
-        {!isVeryCompact && (
-          <>
-            <View style={styles.divider} />
-            <View style={styles.breezeItem}>
-              <Text style={styles.breezeGlyph}>≋</Text>
-              <Text style={styles.breezeText}>{t.weatherBreeze}</Text>
-            </View>
-          </>
-        )}
-
-        {!isCompact && (
-          <>
-            <View style={styles.divider} />
-            <View style={styles.sunsetItem}>
-              <Text style={styles.sunsetGlyph}>◓</Text>
-              <Text style={styles.sunsetText}>{t.sunsetAt}</Text>
-            </View>
-          </>
+        {weather && (weather.temp != null || weather.condition) ? (
+          <View style={styles.weatherItem}>
+            {weather.icon ? <Text style={styles.weatherGlyph}>{weather.icon}</Text> : null}
+            {weather.temp != null ? <Text style={styles.tempText}>{weather.temp}°C</Text> : null}
+            {weather.condition ? <Text style={styles.weatherCondition}>{weather.condition}</Text> : null}
+          </View>
+        ) : (
+          <View style={styles.weatherItem}>
+            <Text style={styles.weatherCondition}>{t.weatherUnavailable || 'Weather data unavailable'}</Text>
+          </View>
         )}
       </View>
 

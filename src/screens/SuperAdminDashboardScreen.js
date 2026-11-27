@@ -1135,11 +1135,17 @@ export default function SuperAdminDashboardScreen({
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 3 }}>
                     <LucideIcon name="map-pin" size={12} color="#A5A39D" />
                     <Text style={styles.hotelGridCardLocation}>{h.city || h.location || 'Local Area'}</Text>
-                    <Text style={{ color: '#2A2B31' }}>•</Text>
-                    <LucideIcon name="star" size={12} color="#C5A46D" />
-                    <Text style={styles.hotelGridCardLocation}>{h.rating || 4.9}</Text>
+                    {h.rating ? (
+                      <>
+                        <Text style={{ color: '#2A2B31' }}>•</Text>
+                        <LucideIcon name="star" size={12} color="#C5A46D" />
+                        <Text style={styles.hotelGridCardLocation}>{h.rating}</Text>
+                      </>
+                    ) : null}
                   </View>
-                  <Text style={styles.hotelGridCardPrice}>{h.pricePerNight || '₹18,500 / night'}</Text>
+                  {h.pricePerNight ? (
+                    <Text style={styles.hotelGridCardPrice}>{h.pricePerNight}</Text>
+                  ) : null}
                   <Text style={styles.hotelGridCardOwner}>Owner: {h.hotelAdminId || 'admin'}</Text>
 
                   <View style={styles.hotelGridCardActions}>
@@ -2035,7 +2041,9 @@ export default function SuperAdminDashboardScreen({
                     <Text style={styles.detailLabel}>STAR RATING</Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
                       <LucideIcon name="star" size={13} color="#C5A46D" />
-                      <Text style={styles.detailValue}>{viewingHotel.rating || 4.9} / 5.0</Text>
+                      <Text style={styles.detailValue}>
+                        {viewingHotel.rating ? `${viewingHotel.rating} / 5.0` : 'Unrated'}
+                      </Text>
                     </View>
                   </View>
 
@@ -2964,7 +2972,7 @@ const styles = StyleSheet.create({
   securityItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    backgroundColor: '#1C1D21',
     borderRadius: 10,
     borderWidth: 1,
     borderColor: '#2A2B31',
@@ -3045,7 +3053,7 @@ const styles = StyleSheet.create({
   auditItem: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.5)',
+    backgroundColor: '#1C1D21',
     borderRadius: 8,
     paddingHorizontal: 12,
     paddingVertical: 8,
@@ -3208,7 +3216,7 @@ const styles = StyleSheet.create({
   tableHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: 'rgba(15, 23, 42, 0.9)',
+    backgroundColor: '#15161A',
     borderBottomWidth: 1,
     borderBottomColor: '#2A2B31',
     paddingVertical: 10,
@@ -3229,7 +3237,7 @@ const styles = StyleSheet.create({
     borderBottomColor: 'rgba(255, 255, 255, 0.04)',
   },
   tableRowAlt: {
-    backgroundColor: 'rgba(15, 23, 42, 0.3)',
+    backgroundColor: 'rgba(255, 255, 255, 0.02)',
   },
   tdCell: {
     justifyContent: 'center',
@@ -3556,7 +3564,7 @@ const styles = StyleSheet.create({
     top: 20,
     right: 20,
     zIndex: 9999,
-    backgroundColor: 'rgba(15, 23, 42, 0.95)',
+    backgroundColor: '#15161A',
     borderWidth: 1,
     borderColor: '#C5A46D',
     borderRadius: 8,
