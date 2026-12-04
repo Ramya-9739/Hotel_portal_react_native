@@ -4066,32 +4066,510 @@ export default function AdminDashboardScreen({
   };
 
   // ===========================================================================
-  // RENDER TABS: AMENITIES & SERVICES (CRUD)
+  // RENDER TABS: DINING & FOOD SERVICES (REFINED STAGE 5 WORKSPACE)
   // ===========================================================================
-  const renderRestaurantsTab = () =>
-    renderComponentSection({
-      categoryKey: 'restaurants',
-      title: 'Restaurants & Fine Dining',
-      icon: 'utensils',
-      subtitle: 'Manage dining partners, menus, takeaway, delivery flags, and operational availability',
-      items: restaurants,
-      addLabel: 'Add New Restaurant',
-      formatSubtitle: (r) => {
-        const parts = [];
-        if (r.cuisine) parts.push(r.cuisine);
-        if (r.location || r.address) parts.push(r.location || r.address);
-        if (r.rating) parts.push(`Rating ${r.rating}`);
-        return parts.join(' • ') || 'Hotel Dining';
+  const renderDiningServicesWorkspace = (activeFoodTab) => {
+    const DINING_CATEGORY_META = [
+      {
+        key: 'restaurants',
+        label: 'Restaurants & Dining',
+        shortLabel: 'Dining Outlets',
+        icon: 'utensils',
+        subtitle: 'Manage on-site dining outlets, cuisine tags, takeaway/delivery support, and guest availability.',
+        addLabel: 'Add Dining Outlet',
+        emptyTitle: 'No Dining Outlets Added Yet',
+        emptySub: 'Add on-site restaurants or dining partners for this property.',
+        items: restaurants,
       },
-      formatPriceOrRate: (r) => r.priceRange || r.price || '',
-      renderBadges: (r) => (
-        <View style={styles.badgeRow}>
-          <Text style={styles.tagBadge}>Takeaway: {r.takeaway ? 'YES' : 'NO'}</Text>
-          <Text style={styles.tagBadge}>Delivery: {r.homeDelivery ? 'YES' : 'NO'}</Text>
-          {r.timings ? <Text style={styles.tagBadge}>Hours: {r.timings}</Text> : null}
-        </View>
-      ),
+      {
+        key: 'takeaway',
+        label: 'Takeaway Partners',
+        shortLabel: 'Takeaway',
+        icon: 'shopping-bag',
+        subtitle: 'Manage express counter pickup venues, preparation estimates, and minimum order settings.',
+        addLabel: 'Add Takeaway Partner',
+        emptyTitle: 'No Takeaway Partners Added Yet',
+        emptySub: 'Add express takeaway pickup options available to hotel guests.',
+        items: takeaway,
+      },
+      {
+        key: 'delivery',
+        label: 'Home Delivery',
+        shortLabel: 'Room Delivery',
+        icon: 'truck',
+        subtitle: 'Manage in-room / doorstep delivery partners, delivery zones, fees, and service schedules.',
+        addLabel: 'Add Delivery Service',
+        emptyTitle: 'No Delivery Services Added Yet',
+        emptySub: 'Add room or partner delivery services linked to this hotel property.',
+        items: homeDelivery,
+      },
+    ];
+
+    const currentCat =
+      DINING_CATEGORY_META.find((c) => c.key === activeFoodTab) || DINING_CATEGORY_META[0];
+    const items = Array.isArray(currentCat.items) ? currentCat.items : [];
+    const availCount = items.filter((i) => i.availability === 'Available' || !i.availability).length;
+    const unavailCount = items.length - availCount;
+
+    const totalFoodCount = restaurants.length + takeaway.length + homeDelivery.length;
+    const searchNorm = diningSearchQuery.trim().toLowerCase();
+
+    const filteredItems = items.filter((item) => {
+      const isAvail = item.availability === 'Available' || !item.availability;
+      if (diningAvailFilter === 'available' && !isAvail) return false;
+      if (diningAvailFilter === 'unavailable' && isAvail) return false;
+
+      if (activeFoodTab === 'restaurants') {
+        if (diningServiceFilter === 'takeaway' && !item.takeaway) return false;
+        if (diningServiceFilter === 'delivery' && !item.homeDelivery) return false;
+      }
+
+      if (searchNorm) {
+        const haystack = [
+          item.title,
+          item.name,
+          item.cuisine,
+          item.subtitle,
+          item.shortDescription,
+          item.description,
+          item.location,
+          item.address,
+          item.timings,
+          item.takeawayTime,
+          item.deliveryTime,
+          item.priceRange,
+          item.minOrder,
+          item.deliveryFee,
+          item.price,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(searchNorm);
+      }
+      return true;
     });
+
+    const isFiltered =
+      Boolean(searchNorm) ||
+      diningAvailFilter !== 'all' ||
+      (activeFoodTab === 'restaurants' && diningServiceFilter !== 'all');
+
+    return (
+      <View style={styles.tabContentContainer}>
+        {/* 1. Page Header & Primary CTA */}
+        <View style={styles.dnHeaderBar}>
+          <View style={styles.dnHeaderTitleCol}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+              <View style={styles.dnHeaderIconWrap}>
+                <LucideIcon name={currentCat.icon} size={18} color="#C5A46D" />
+              </View>
+              <Text style={styles.sectionTitle}>{currentCat.label.toUpperCase()}</Text>
+            </View>
+            <Text style={styles.sectionSub}>{currentCat.subtitle}</Text>
+          </View>
+
+          <TouchableOpacity
+            style={styles.dnPrimaryBtn}
+            onPress={() => handleOpenCreateModal(activeFoodTab)}
+            activeOpacity={0.85}
+          >
+            <LucideIcon name="plus" size={14} color="#101114" />
+            <Text style={styles.dnPrimaryBtnText}>{currentCat.addLabel}</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* 2. Active Hotel Context Bar */}
+        <View style={styles.dnContextBar}>
+          <View style={styles.dnContextLeft}>
+            <View style={styles.dnContextIconBox}>
+              <LucideIcon name="building-2" size={16} color="#C5A46D" />
+            </View>
+            <View style={{ flex: 1, minWidth: 180 }}>
+              <View style={styles.dnContextTitleRow}>
+                <Text style={styles.dnContextHotelName} numberOfLines={1}>
+                  {currentActiveHotel?.name || 'No Active Hotel Selected'}
+                </Text>
+                {currentActiveHotel?.city ? (
+                  <View style={styles.dnCityPill}>
+                    <LucideIcon name="map-pin" size={10} color="#C5A46D" />
+                    <Text style={styles.dnCityPillText}>{currentActiveHotel.city}</Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.dnContextMeta} numberOfLines={1}>
+                {restaurants.length} dining • {takeaway.length} takeaway • {homeDelivery.length} delivery ({totalFoodCount} total across property)
+              </Text>
+            </View>
+          </View>
+
+          <TouchableOpacity
+            style={styles.dnRefreshBtn}
+            onPress={() => loadAllAdminData()}
+            disabled={isLoading}
+            activeOpacity={0.8}
+          >
+            <LucideIcon name="refresh-cw" size={12} color="#C5A46D" />
+            <Text style={styles.dnRefreshBtnText}>
+              {isLoading ? 'Syncing...' : 'Refresh'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* 3. Dining Category Switcher */}
+        <View style={styles.dnCategoryPanel}>
+          <Text style={styles.dnCategoryLabel}>FOOD & DINING CATEGORIES</Text>
+          <View style={styles.dnCategoryGrid}>
+            {DINING_CATEGORY_META.map((cat) => {
+              const isSelected = cat.key === activeFoodTab;
+              const catList = Array.isArray(cat.items) ? cat.items : [];
+              const catAvail = catList.filter((i) => i.availability === 'Available' || !i.availability).length;
+              return (
+                <TouchableOpacity
+                  key={cat.key}
+                  style={[styles.dnCatCard, isSelected && styles.dnCatCardActive]}
+                  onPress={() => {
+                    setDiningServiceFilter('all');
+                    setActiveTab(cat.key);
+                  }}
+                  activeOpacity={0.82}
+                >
+                  <View style={[styles.dnCatIconBox, isSelected && styles.dnCatIconBoxActive]}>
+                    <LucideIcon
+                      name={cat.icon}
+                      size={15}
+                      color={isSelected ? '#101114' : '#C5A46D'}
+                    />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 110 }}>
+                    <Text style={[styles.dnCatTitle, isSelected && styles.dnCatTitleActive]} numberOfLines={1}>
+                      {cat.label}
+                    </Text>
+                    <Text style={styles.dnCatSub} numberOfLines={1}>
+                      {catAvail} of {catList.length} available
+                    </Text>
+                  </View>
+                  <View style={[styles.dnCatBadge, isSelected && styles.dnCatBadgeActive]}>
+                    <Text style={[styles.dnCatBadgeText, isSelected && styles.dnCatBadgeTextActive]}>
+                      {catList.length}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        {/* 4. Search & Filters Toolbar */}
+        <View style={styles.dnToolbar}>
+          <View style={styles.dnSearchBox}>
+            <LucideIcon name="search" size={14} color="#807E78" />
+            <TextInput
+              style={styles.dnSearchInput}
+              value={diningSearchQuery}
+              onChangeText={setDiningSearchQuery}
+              placeholder={`Search ${currentCat.shortLabel.toLowerCase()} by name, cuisine, location, or hours...`}
+              placeholderTextColor="#6E6C66"
+              autoCapitalize="none"
+            />
+            {diningSearchQuery.length > 0 && (
+              <TouchableOpacity
+                style={styles.dnSearchClearBtn}
+                onPress={() => setDiningSearchQuery('')}
+                activeOpacity={0.75}
+              >
+                <LucideIcon name="x" size={12} color="#A5A39D" />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <View style={styles.dnFilterRow}>
+            {[
+              { key: 'all', label: `All (${items.length})` },
+              { key: 'available', label: `Available (${availCount})` },
+              { key: 'unavailable', label: `Unavailable (${unavailCount})` },
+            ].map((tab) => {
+              const active = diningAvailFilter === tab.key;
+              return (
+                <TouchableOpacity
+                  key={tab.key}
+                  style={[styles.dnFilterChip, active && styles.dnFilterChipActive]}
+                  onPress={() => setDiningAvailFilter(tab.key)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.dnFilterChipText, active && styles.dnFilterChipTextActive]}>
+                    {tab.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+
+        {activeFoodTab === 'restaurants' && items.length > 0 && (
+          <View style={styles.dnServiceFilterBar}>
+            <Text style={styles.dnServiceFilterLabel}>SERVICE FILTER:</Text>
+            {[
+              { key: 'all', label: 'All Dining Outlets' },
+              { key: 'takeaway', label: 'Takeaway Enabled' },
+              { key: 'delivery', label: 'Room Delivery Enabled' },
+            ].map((sf) => {
+              const active = diningServiceFilter === sf.key;
+              return (
+                <TouchableOpacity
+                  key={sf.key}
+                  style={[styles.dnServiceChip, active && styles.dnServiceChipActive]}
+                  onPress={() => setDiningServiceFilter(sf.key)}
+                  activeOpacity={0.8}
+                >
+                  <Text style={[styles.dnServiceChipText, active && styles.dnServiceChipTextActive]}>
+                    {sf.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        )}
+
+        {/* Loading & Error Banners */}
+        {isLoading && (
+          <View style={styles.dnLoadingBanner}>
+            <ActivityIndicator size="small" color="#C5A46D" />
+            <Text style={styles.dnLoadingText}>
+              Loading {currentCat.label.toLowerCase()} for {currentActiveHotel?.name || 'property'}...
+            </Text>
+          </View>
+        )}
+
+        {diningLoadError ? (
+          <View style={styles.dnErrorBanner}>
+            <LucideIcon name="alert-triangle" size={15} color="#D46A6A" />
+            <Text style={styles.dnErrorText}>{diningLoadError}</Text>
+            <TouchableOpacity
+              style={styles.dnErrorRetryBtn}
+              onPress={() => loadAllAdminData()}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.dnErrorRetryText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+
+        {/* 5. Compact Dining Items List / Empty State */}
+        {filteredItems.length === 0 ? (
+          <View style={styles.dnEmptyCard}>
+            <View style={styles.dnEmptyIconBox}>
+              <LucideIcon
+                name={isFiltered ? 'search' : currentCat.icon}
+                size={24}
+                color="#C5A46D"
+              />
+            </View>
+            <Text style={styles.dnEmptyTitle}>
+              {items.length === 0
+                ? currentCat.emptyTitle
+                : `No ${currentCat.shortLabel.toLowerCase()} match your filter`}
+            </Text>
+            <Text style={styles.dnEmptySub}>
+              {items.length === 0
+                ? `${currentCat.emptySub} Active hotel: ${currentActiveHotel?.name || 'Unselected'}.`
+                : 'Clear the search query or adjust your availability/service filters.'}
+            </Text>
+            <View style={styles.dnEmptyActions}>
+              {isFiltered ? (
+                <TouchableOpacity
+                  style={styles.dnPrimaryBtn}
+                  onPress={() => {
+                    setDiningSearchQuery('');
+                    setDiningAvailFilter('all');
+                    setDiningServiceFilter('all');
+                  }}
+                  activeOpacity={0.85}
+                >
+                  <LucideIcon name="x" size={13} color="#101114" />
+                  <Text style={styles.dnPrimaryBtnText}>Clear Filters</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity
+                  style={styles.dnPrimaryBtn}
+                  onPress={() => handleOpenCreateModal(activeFoodTab)}
+                  activeOpacity={0.85}
+                >
+                  <LucideIcon name="plus" size={14} color="#101114" />
+                  <Text style={styles.dnPrimaryBtnText}>{currentCat.addLabel}</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+        ) : (
+          <View style={styles.dnListCol}>
+            {filteredItems.map((item, idx) => {
+              const isAvail = item.availability === 'Available' || !item.availability;
+              const titleText = item.title || item.name || 'Untitled Item';
+              const priceText =
+                activeFoodTab === 'restaurants'
+                  ? (item.priceRange || item.price || '')
+                  : activeFoodTab === 'takeaway'
+                    ? (item.minOrder ? `Min ${item.minOrder}` : (item.price || ''))
+                    : (item.deliveryFee ? `Fee ${item.deliveryFee}` : (item.minOrder ? `Min ${item.minOrder}` : (item.price || '')));
+              const subtitleText =
+                item.subtitle ||
+                item.shortDescription ||
+                item.description ||
+                '';
+              const locationText = item.location || item.address || '';
+              const radiusOrDist =
+                activeFoodTab === 'delivery'
+                  ? (item.deliveryRadius || item.radius || item.distance || '')
+                  : (item.distance || '');
+              const timingText =
+                activeFoodTab === 'restaurants'
+                  ? (item.timings || item.timing || '')
+                  : activeFoodTab === 'takeaway'
+                    ? (item.takeawayTime || item.timings || '')
+                    : (item.deliveryTime || item.timings || '');
+              const hasRating = item.rating != null && item.rating !== '' && Number.isFinite(Number(item.rating));
+
+              return (
+                <View key={item.id || `${activeFoodTab}-${idx}`} style={styles.dnRow}>
+                  {/* Real Image Thumbnail OR Neutral Vector Placeholder */}
+                  {item.imageLink ? (
+                    <Image
+                      source={{ uri: item.imageLink }}
+                      style={styles.dnThumb}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View style={styles.dnThumbPlaceholder}>
+                      <LucideIcon name={currentCat.icon} size={20} color="#C5A46D" />
+                    </View>
+                  )}
+
+                  {/* Main Information Hierarchy */}
+                  <View style={styles.dnRowInfo}>
+                    <View style={styles.dnRowTop}>
+                      <Text style={styles.dnRowTitle} numberOfLines={1}>
+                        {titleText}
+                      </Text>
+
+                      <View style={styles.dnBadgesCluster}>
+                        {priceText ? (
+                          <View style={styles.dnPricePill}>
+                            <Text style={styles.dnPricePillText}>{priceText}</Text>
+                          </View>
+                        ) : null}
+
+                        {hasRating ? (
+                          <View style={styles.dnRatingPill}>
+                            <LucideIcon name="star" size={11} color="#C5A46D" />
+                            <Text style={styles.dnRatingText}>
+                              {Number(item.rating).toFixed(1)}
+                            </Text>
+                          </View>
+                        ) : null}
+
+                        <View style={[styles.dnStatusPill, !isAvail && styles.dnStatusPillOff]}>
+                          <Text style={[styles.dnStatusText, !isAvail && styles.dnStatusTextOff]}>
+                            {isAvail ? 'Available' : 'Unavailable'}
+                          </Text>
+                        </View>
+                      </View>
+                    </View>
+
+                    {(item.cuisine || subtitleText) ? (
+                      <Text style={styles.dnRowSub} numberOfLines={1}>
+                        {[item.cuisine, subtitleText].filter(Boolean).join(' • ')}
+                      </Text>
+                    ) : null}
+
+                    <View style={styles.dnMetaRow}>
+                      {locationText ? (
+                        <View style={styles.dnMetaItem}>
+                          <LucideIcon name="map-pin" size={11} color="#807E78" />
+                          <Text style={styles.dnMetaText} numberOfLines={1}>
+                            {locationText}
+                          </Text>
+                        </View>
+                      ) : null}
+
+                      {radiusOrDist ? (
+                        <Text style={styles.dnMetaHighlight}>
+                          {activeFoodTab === 'delivery' ? `Radius: ${radiusOrDist}` : radiusOrDist}
+                        </Text>
+                      ) : null}
+
+                      {timingText ? (
+                        <Text style={styles.dnMetaText} numberOfLines={1}>
+                          {activeFoodTab === 'takeaway'
+                            ? `Ready: ${timingText}`
+                            : activeFoodTab === 'delivery'
+                              ? `ETA: ${timingText}`
+                              : `Hours: ${timingText}`}
+                        </Text>
+                      ) : null}
+
+                      {activeFoodTab === 'restaurants' && (
+                        <View style={styles.dnCapTagsRow}>
+                          <Text style={[styles.dnCapTag, item.takeaway && styles.dnCapTagActive]}>
+                            Takeaway: {item.takeaway ? 'Yes' : 'No'}
+                          </Text>
+                          <Text style={[styles.dnCapTag, item.homeDelivery && styles.dnCapTagActive]}>
+                            Delivery: {item.homeDelivery ? 'Yes' : 'No'}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+
+                  {/* Row Actions */}
+                  <View style={styles.dnRowActions}>
+                    <TouchableOpacity
+                      style={[styles.dnAvailToggleBtn, !isAvail && styles.dnAvailToggleBtnOff]}
+                      onPress={() => handleToggleAvailability(activeFoodTab, item)}
+                      activeOpacity={0.8}
+                    >
+                      <LucideIcon
+                        name={isAvail ? 'check-circle' : 'x-circle'}
+                        size={12}
+                        color={isAvail ? '#4E9F76' : '#D46A6A'}
+                      />
+                      <Text
+                        style={[
+                          styles.dnAvailToggleText,
+                          !isAvail && styles.dnAvailToggleTextOff,
+                        ]}
+                      >
+                        {isAvail ? 'Available' : 'Unavailable'}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.dnRowEditBtn}
+                      onPress={() => handleOpenEditModal(activeFoodTab, item)}
+                      activeOpacity={0.8}
+                    >
+                      <LucideIcon name="edit" size={13} color="#C5A46D" />
+                      <Text style={styles.dnRowEditText}>Edit</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.dnRowDeleteBtn}
+                      onPress={() => requestDeleteDiningItem(activeFoodTab, item)}
+                      activeOpacity={0.8}
+                    >
+                      <LucideIcon name="trash-2" size={13} color="#D46A6A" />
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  const renderRestaurantsTab = () => renderDiningServicesWorkspace('restaurants');
 
   const renderGymsTab = () =>
     renderComponentSection({
@@ -4142,39 +4620,66 @@ export default function AdminDashboardScreen({
       ),
     });
 
-  const renderTakeawayTab = () =>
-    renderComponentSection({
-      categoryKey: 'takeaway',
-      title: 'Takeaway Partners',
-      icon: 'shopping-bag',
-      subtitle: 'Express pickup times, minimum order values, and partner availability',
-      items: takeaway,
-      addLabel: 'Add Takeaway Partner',
-      formatSubtitle: (t) => {
-        const parts = [];
-        if (t.takeawayTime) parts.push(`Ready in ${t.takeawayTime}`);
-        if (t.location) parts.push(t.location);
-        return parts.join(' • ') || 'Takeaway Service';
-      },
-      formatPriceOrRate: (t) => t.minOrder ? `Min ${t.minOrder}` : (t.price || ''),
-    });
+  const renderTakeawayTab = () => renderDiningServicesWorkspace('takeaway');
 
-  const renderDeliveryTab = () =>
-    renderComponentSection({
-      categoryKey: 'delivery',
-      title: 'Home Delivery Services',
-      icon: 'truck',
-      subtitle: 'Room delivery radius, delivery fees, minimum orders, and status',
-      items: homeDelivery,
-      addLabel: 'Add Delivery Service',
-      formatSubtitle: (d) => {
-        const parts = [];
-        if (d.deliveryRadius) parts.push(`Radius: ${d.deliveryRadius}`);
-        if (d.deliveryFee) parts.push(`Fee: ${d.deliveryFee}`);
-        return parts.join(' • ') || 'Delivery Service';
-      },
-      formatPriceOrRate: (d) => d.minOrder ? `Min ${d.minOrder}` : (d.price || ''),
-    });
+  const renderDeliveryTab = () => renderDiningServicesWorkspace('delivery');
+
+  const renderDiningConfirmModal = () => {
+    if (!diningConfirmAction) return null;
+    return (
+      <Modal
+        visible={!!diningConfirmAction}
+        transparent={true}
+        animationType="fade"
+        onRequestClose={() => setDiningConfirmAction(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.modalContainer, { maxWidth: 420, width: '92%' }]}>
+            <View style={styles.modalHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <View style={styles.pmConfirmDangerBadge}>
+                  <LucideIcon name="alert-triangle" size={17} color="#D46A6A" />
+                </View>
+                <Text style={styles.modalHeaderTitle} numberOfLines={2}>
+                  {diningConfirmAction.title}
+                </Text>
+              </View>
+              <TouchableOpacity
+                style={styles.modalCloseBtn}
+                onPress={() => setDiningConfirmAction(null)}
+              >
+                <LucideIcon name="x" size={16} color="#A5A39D" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ padding: 18 }}>
+              <Text style={styles.pmConfirmMessage}>{diningConfirmAction.message}</Text>
+            </View>
+
+            <View style={styles.modalFooter}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setDiningConfirmAction(null)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.pmConfirmDeleteBtn}
+                onPress={handleConfirmDiningDelete}
+                disabled={isLoading}
+                activeOpacity={0.85}
+              >
+                <Text style={styles.pmConfirmDeleteBtnText}>
+                  {diningConfirmAction.confirmLabel || 'Confirm Delete'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+  };
 
   const renderFacilitiesTab = () =>
     renderComponentSection({
@@ -5993,6 +6498,12 @@ export default function AdminDashboardScreen({
                   ? 'Home / Suite Delivery'
                   : 'Hotel Facility & Service';
 
+    const isFoodServiceModal =
+      modalCategory === 'restaurants' ||
+      modalCategory === 'takeaway' ||
+      modalCategory === 'delivery' ||
+      modalCategory === 'homeDelivery';
+
     return (
       <Modal
         visible={itemModalVisible}
@@ -6001,7 +6512,12 @@ export default function AdminDashboardScreen({
         onRequestClose={() => setItemModalVisible(false)}
       >
         <View style={styles.modalBackdrop}>
-          <View style={[styles.modalContainer, modalCategory === 'hotels' && styles.hmModalContainer]}>
+          <View
+            style={[
+              styles.modalContainer,
+              (modalCategory === 'hotels' || isFoodServiceModal) && styles.hmModalContainer,
+            ]}
+          >
             {/* Modal Header */}
             <View style={styles.modalHeader}>
               <View style={{ flex: 1, paddingRight: 12 }}>
@@ -6011,7 +6527,9 @@ export default function AdminDashboardScreen({
                 <Text style={styles.modalHeaderSub}>
                   {modalCategory === 'hotels'
                     ? 'Search verified properties or enter real-world property details manually'
-                    : `Persists to MongoDB & updates Guest Portal immediately (${modalCategory})`}
+                    : isFoodServiceModal
+                      ? `Manage genuine food & dining settings for ${currentActiveHotel?.name || 'Active Hotel'}`
+                      : `Persists to MongoDB & updates Guest Portal immediately (${modalCategory})`}
                 </Text>
               </View>
               <TouchableOpacity
@@ -6043,6 +6561,7 @@ export default function AdminDashboardScreen({
                         style={[styles.categoryChip, isSelected && styles.categoryChipActive]}
                         onPress={() => {
                           setModalCategory(cat.key);
+                          setItemModalError('');
                           if (cat.key === 'hotels') {
                             setHotelModalForm(INITIAL_HOTEL_MODAL_FORM);
                             setHotelModalImageInput('');
@@ -6546,6 +7065,295 @@ export default function AdminDashboardScreen({
                         );
                       })}
                     </View>
+                  </View>
+                </View>
+              ) : isFoodServiceModal ? (
+                <View style={styles.hmRoot}>
+                  {itemModalError ? (
+                    <View style={styles.hmErrorBanner}>
+                      <LucideIcon name="alert-triangle" size={15} color="#D46A6A" />
+                      <Text style={styles.hmErrorText}>{itemModalError}</Text>
+                    </View>
+                  ) : null}
+
+                  {/* SECTION 01 — DINING ITEM DETAILS */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>01</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Dining Item Details</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Core outlet identity, cuisine or specialty description, and location details
+                        </Text>
+                      </View>
+                      <View style={styles.dnModalCatPill}>
+                        <Text style={styles.dnModalCatPillText}>{catLabel}</Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.hmFieldLabel}>Outlet / Item Name *</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="e.g. Royal Courtyard Dining"
+                      placeholderTextColor="#6E6C66"
+                      value={formFields.title}
+                      onChangeText={(text) => {
+                        if (itemModalError) setItemModalError('');
+                        setFormFields({ ...formFields, title: text });
+                      }}
+                    />
+
+                    {modalCategory === 'restaurants' && (
+                      <>
+                        <Text style={[styles.hmFieldLabel, { marginTop: 10 }]}>Cuisine Type (Optional)</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. Coastal Indian, Pan-Asian"
+                          placeholderTextColor="#6E6C66"
+                          value={formFields.cuisine}
+                          onChangeText={(text) => setFormFields({ ...formFields, cuisine: text })}
+                        />
+                      </>
+                    )}
+
+                    <Text style={[styles.hmFieldLabel, { marginTop: 10 }]}>Description / Notes (Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="Brief dining overview or specialty notes"
+                      placeholderTextColor="#6E6C66"
+                      value={formFields.subtitle}
+                      onChangeText={(text) => setFormFields({ ...formFields, subtitle: text })}
+                    />
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Location / Wing (Optional)</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="e.g. Lobby Level / Terrace"
+                          placeholderTextColor="#6E6C66"
+                          value={formFields.location}
+                          onChangeText={(text) => setFormFields({ ...formFields, location: text })}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>
+                          {modalCategory === 'delivery' || modalCategory === 'homeDelivery'
+                            ? 'Delivery Radius (Optional)'
+                            : 'Distance / Access (Optional)'}
+                        </Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder={
+                            modalCategory === 'delivery' || modalCategory === 'homeDelivery'
+                              ? 'e.g. Within 5 km or On-Property'
+                              : 'e.g. On-Site / Ground Floor'
+                          }
+                          placeholderTextColor="#6E6C66"
+                          value={formFields.distance}
+                          onChangeText={(text) => setFormFields({ ...formFields, distance: text })}
+                        />
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* SECTION 02 — PRICING & AVAILABILITY */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>02</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Pricing & Availability</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Configure genuine rates, service timings, and operational status
+                        </Text>
+                      </View>
+                    </View>
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>
+                          {modalCategory === 'restaurants'
+                            ? 'Price Range / Cost for Two (Optional)'
+                            : modalCategory === 'takeaway'
+                              ? 'Minimum Order Value (Optional)'
+                              : 'Delivery Fee (Optional)'}
+                        </Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="Leave blank if unavailable"
+                          placeholderTextColor="#6E6C66"
+                          value={formFields.price}
+                          onChangeText={(text) => setFormFields({ ...formFields, price: text })}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>
+                          {modalCategory === 'restaurants'
+                            ? 'Operating Hours (Optional)'
+                            : 'Estimated Time (Optional)'}
+                        </Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder={
+                            modalCategory === 'restaurants'
+                              ? 'e.g. 07:00 AM - 11:00 PM'
+                              : 'e.g. 15-25 mins'
+                          }
+                          placeholderTextColor="#6E6C66"
+                          value={modalCategory === 'restaurants' ? formFields.timings : formFields.timeEstimate}
+                          onChangeText={(text) =>
+                            modalCategory === 'restaurants'
+                              ? setFormFields({ ...formFields, timings: text })
+                              : setFormFields({ ...formFields, timeEstimate: text })
+                          }
+                        />
+                      </View>
+                    </View>
+
+                    <View style={styles.hmGridRow}>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Rating 0–5 (Optional)</Text>
+                        <TextInput
+                          style={styles.hmInput}
+                          placeholder="0 to 5"
+                          placeholderTextColor="#6E6C66"
+                          keyboardType="numeric"
+                          value={formFields.rating}
+                          onChangeText={(text) => {
+                            if (itemModalError) setItemModalError('');
+                            setFormFields({ ...formFields, rating: text });
+                          }}
+                        />
+                      </View>
+                      <View style={styles.hmGridCol}>
+                        <Text style={styles.hmFieldLabel}>Operational Status</Text>
+                        <View style={styles.availSelectorRow}>
+                          <TouchableOpacity
+                            style={[
+                              styles.availPill,
+                              formFields.availability === 'Available' && styles.availPillActiveGreen,
+                            ]}
+                            onPress={() => setFormFields({ ...formFields, availability: 'Available' })}
+                            activeOpacity={0.8}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                              <LucideIcon
+                                name="check-circle"
+                                size={13}
+                                color={formFields.availability === 'Available' ? '#4E9F76' : '#807E78'}
+                              />
+                              <Text style={styles.availPillText}>Available</Text>
+                            </View>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.availPill,
+                              formFields.availability === 'Not Available' && styles.availPillActiveRed,
+                            ]}
+                            onPress={() => setFormFields({ ...formFields, availability: 'Not Available' })}
+                            activeOpacity={0.8}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                              <LucideIcon
+                                name="x-circle"
+                                size={13}
+                                color={formFields.availability === 'Not Available' ? '#D46A6A' : '#807E78'}
+                              />
+                              <Text style={styles.availPillText}>Unavailable</Text>
+                            </View>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    </View>
+
+                    {modalCategory === 'restaurants' && (
+                      <View style={{ marginTop: 12 }}>
+                        <Text style={styles.hmFieldLabel}>Service Options</Text>
+                        <View style={styles.checkboxRow}>
+                          <TouchableOpacity
+                            style={styles.checkboxItem}
+                            onPress={() =>
+                              setFormFields({
+                                ...formFields,
+                                takeawayEnabled: !formFields.takeawayEnabled,
+                              })
+                            }
+                            activeOpacity={0.8}
+                          >
+                            <View style={styles.checkboxIcon}>
+                              <LucideIcon
+                                name={formFields.takeawayEnabled ? 'check-circle' : 'circle'}
+                                size={16}
+                                color={formFields.takeawayEnabled ? '#C5A46D' : '#807E78'}
+                              />
+                            </View>
+                            <Text style={styles.checkboxLabel}>Enable Takeaway Pickup</Text>
+                          </TouchableOpacity>
+
+                          <TouchableOpacity
+                            style={styles.checkboxItem}
+                            onPress={() =>
+                              setFormFields({
+                                ...formFields,
+                                homeDeliveryEnabled: !formFields.homeDeliveryEnabled,
+                              })
+                            }
+                            activeOpacity={0.8}
+                          >
+                            <View style={styles.checkboxIcon}>
+                              <LucideIcon
+                                name={formFields.homeDeliveryEnabled ? 'check-circle' : 'circle'}
+                                size={16}
+                                color={formFields.homeDeliveryEnabled ? '#C5A46D' : '#807E78'}
+                              />
+                            </View>
+                            <Text style={styles.checkboxLabel}>Enable Room Delivery</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* SECTION 03 — MEDIA & ADDITIONAL INFORMATION */}
+                  <View style={styles.hmSectionCard}>
+                    <View style={styles.hmSectionHeader}>
+                      <View style={styles.hmSectionStepBadge}>
+                        <Text style={styles.hmSectionStepText}>03</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.hmSectionTitle}>Media & Visual Asset</Text>
+                        <Text style={styles.hmSectionSub}>
+                          Optional verified image URL; if omitted, a neutral hospitality icon placeholder is displayed
+                        </Text>
+                      </View>
+                    </View>
+
+                    <Text style={styles.hmFieldLabel}>Image URL (Optional)</Text>
+                    <TextInput
+                      style={styles.hmInput}
+                      placeholder="https://..."
+                      placeholderTextColor="#6E6C66"
+                      autoCapitalize="none"
+                      value={formFields.imageLink}
+                      onChangeText={(text) => setFormFields({ ...formFields, imageLink: text })}
+                    />
+
+                    {formFields.imageLink.trim() ? (
+                      <View style={styles.pmImagePreviewRow}>
+                        <Image
+                          source={{ uri: formFields.imageLink.trim() }}
+                          style={styles.pmImagePreviewThumb}
+                          resizeMode="cover"
+                        />
+                        <Text style={styles.pmImagePreviewNote} numberOfLines={1}>
+                          Live preview from provided URL
+                        </Text>
+                      </View>
+                    ) : null}
                   </View>
                 </View>
               ) : (
@@ -7207,6 +8015,7 @@ export default function AdminDashboardScreen({
       {placeModalVisible && renderPlaceModal()}
       {customCatModalVisible && renderCustomCategoryModal()}
       {placesConfirmAction && renderPlacesConfirmModal()}
+      {diningConfirmAction && renderDiningConfirmModal()}
       {hotelSwitcherOpen && renderHotelSwitcherModal()}
     </View>
   );
@@ -12189,6 +12998,612 @@ const styles = StyleSheet.create({
   pmConfirmDeleteBtnText: {
     color: '#101114',
     fontSize: 13,
+    fontWeight: '700',
+  },
+
+  // Stage 5: Dining & Food Services Refinement Styles
+  dnHeaderBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  dnHeaderTitleCol: {
+    flex: 1,
+    minWidth: 240,
+  },
+  dnHeaderIconWrap: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dnPrimaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#C5A46D',
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnPrimaryBtnText: {
+    color: '#101114',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  dnContextBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 11,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+  },
+  dnContextLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    flex: 1,
+    minWidth: 220,
+  },
+  dnContextIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 9,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  dnContextTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  dnContextHotelName: {
+    color: '#F2EFE8',
+    fontSize: 14,
+    fontWeight: '700',
+    maxWidth: 320,
+  },
+  dnCityPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.3)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  dnCityPillText: {
+    color: '#C5A46D',
+    fontSize: 10.5,
+    fontWeight: '600',
+  },
+  dnContextMeta: {
+    color: '#807E78',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  dnRefreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnRefreshBtnText: {
+    color: '#C5A46D',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  dnCategoryPanel: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 11,
+    padding: 13,
+    gap: 10,
+  },
+  dnCategoryLabel: {
+    color: '#A5A39D',
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  dnCategoryGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  dnCatCard: {
+    flex: 1,
+    minWidth: 195,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 10,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnCatCardActive: {
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderColor: '#C5A46D',
+  },
+  dnCatIconBox: {
+    width: 30,
+    height: 30,
+    borderRadius: 7,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  dnCatIconBoxActive: {
+    backgroundColor: '#C5A46D',
+    borderColor: '#C5A46D',
+  },
+  dnCatTitle: {
+    color: '#A5A39D',
+    fontSize: 12.5,
+    fontWeight: '700',
+  },
+  dnCatTitleActive: {
+    color: '#F2EFE8',
+  },
+  dnCatSub: {
+    color: '#807E78',
+    fontSize: 11,
+    marginTop: 1,
+  },
+  dnCatBadge: {
+    backgroundColor: '#232429',
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    minWidth: 24,
+    alignItems: 'center',
+  },
+  dnCatBadgeActive: {
+    backgroundColor: '#C5A46D',
+  },
+  dnCatBadgeText: {
+    color: '#A5A39D',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  dnCatBadgeTextActive: {
+    color: '#101114',
+  },
+  dnToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  dnSearchBox: {
+    flex: 1,
+    minWidth: 230,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  dnSearchInput: {
+    flex: 1,
+    color: '#F2EFE8',
+    fontSize: 13,
+    paddingVertical: 2,
+    ...Platform.select({ web: { outlineStyle: 'none' } }),
+  },
+  dnSearchClearBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#232429',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dnFilterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  dnFilterChip: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnFilterChipActive: {
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
+    borderColor: '#C5A46D',
+  },
+  dnFilterChipText: {
+    color: '#A5A39D',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  dnFilterChipTextActive: {
+    color: '#F2EFE8',
+    fontWeight: '700',
+  },
+  dnServiceFilterBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  dnServiceFilterLabel: {
+    color: '#807E78',
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    marginRight: 2,
+  },
+  dnServiceChip: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnServiceChipActive: {
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
+    borderColor: '#C5A46D',
+  },
+  dnServiceChipText: {
+    color: '#807E78',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  dnServiceChipTextActive: {
+    color: '#C5A46D',
+    fontWeight: '700',
+  },
+  dnLoadingBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 9,
+    backgroundColor: 'rgba(197, 164, 109, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.3)',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  dnLoadingText: {
+    color: '#C5A46D',
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  dnErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(212, 106, 106, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.38)',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  dnErrorText: {
+    color: '#F2B8B5',
+    fontSize: 12.5,
+    fontWeight: '600',
+    flex: 1,
+  },
+  dnErrorRetryBtn: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.45)',
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  dnErrorRetryText: {
+    color: '#F2B8B5',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  dnEmptyCard: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    paddingVertical: 30,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    gap: 8,
+  },
+  dnEmptyIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  dnEmptyTitle: {
+    color: '#F2EFE8',
+    fontSize: 15,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  dnEmptySub: {
+    color: '#807E78',
+    fontSize: 12.5,
+    textAlign: 'center',
+    maxWidth: 440,
+    lineHeight: 18,
+  },
+  dnEmptyActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+    marginTop: 6,
+  },
+  dnListCol: {
+    gap: 8,
+  },
+  dnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 12,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 11,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
+  dnThumb: {
+    width: 56,
+    height: 56,
+    borderRadius: 9,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+  },
+  dnThumbPlaceholder: {
+    width: 56,
+    height: 56,
+    borderRadius: 9,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  dnRowInfo: {
+    flex: 1,
+    minWidth: 210,
+    gap: 4,
+  },
+  dnRowTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  dnRowTitle: {
+    color: '#F2EFE8',
+    fontSize: 14.5,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  dnBadgesCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  dnPricePill: {
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  dnPricePillText: {
+    color: '#C5A46D',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  dnRatingPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  dnRatingText: {
+    color: '#F2EFE8',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  dnStatusPill: {
+    backgroundColor: 'rgba(78, 159, 118, 0.12)',
+    borderRadius: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  dnStatusPillOff: {
+    backgroundColor: 'rgba(212, 106, 106, 0.14)',
+  },
+  dnStatusText: {
+    color: '#4E9F76',
+    fontSize: 10.5,
+    fontWeight: '700',
+  },
+  dnStatusTextOff: {
+    color: '#D46A6A',
+  },
+  dnRowSub: {
+    color: '#A5A39D',
+    fontSize: 12,
+  },
+  dnMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  dnMetaItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: 280,
+  },
+  dnMetaText: {
+    color: '#807E78',
+    fontSize: 11.5,
+  },
+  dnMetaHighlight: {
+    color: '#C5A46D',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  dnCapTagsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  dnCapTag: {
+    color: '#807E78',
+    fontSize: 10.5,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+  },
+  dnCapTagActive: {
+    color: '#C5A46D',
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+  },
+  dnRowActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+  },
+  dnAvailToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(78, 159, 118, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(78, 159, 118, 0.32)',
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnAvailToggleBtnOff: {
+    backgroundColor: 'rgba(212, 106, 106, 0.1)',
+    borderColor: 'rgba(212, 106, 106, 0.32)',
+  },
+  dnAvailToggleText: {
+    color: '#4E9F76',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  dnAvailToggleTextOff: {
+    color: '#D46A6A',
+  },
+  dnRowEditBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnRowEditText: {
+    color: '#F2EFE8',
+    fontSize: 11.5,
+    fontWeight: '600',
+  },
+  dnRowDeleteBtn: {
+    backgroundColor: 'rgba(212, 106, 106, 0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 106, 106, 0.3)',
+    borderRadius: 7,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  dnModalCatPill: {
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    borderRadius: 999,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  dnModalCatPillText: {
+    color: '#C5A46D',
+    fontSize: 10.5,
     fontWeight: '700',
   },
 });
