@@ -31,6 +31,7 @@ import BookingModal from '../components/BookingModal';
 import RouteDetailsModal from '../components/RouteDetailsModal';
 import UniversalCategoryTableList from '../components/UniversalCategoryTableList';
 import IndiaTouristDirectoryModal from '../components/IndiaTouristDirectoryModal';
+import LucideIcon from '../components/LucideIcon';
 
 import { syncService } from '../services/syncService';
 import { apiService } from '../services/apiService';
@@ -38,31 +39,39 @@ import { activeHotelService } from '../services/activeHotelService';
 import { safeVal, getDirectionsUrl, getEntityDistanceLabel } from '../data/hotelsData';
 import { LANGUAGES, TRANSLATIONS } from '../data/translations';
 
-// Subtle, elegant champagne-gold Explore Table Button with smooth hover transition
-function CategoryExploreButton({ catId, catName, onPress }) {
+// Compact, Equal-Sized Luxury Category Navigation Button
+function CategoryNavButton({ cat, isCompact = false, onPress }) {
   const [isHovered, setIsHovered] = useState(false);
 
   return (
     <TouchableOpacity
-      testID="category-explore-btn"
+      testID={`category-nav-btn-${cat.id}`}
       accessibilityRole="button"
-      accessibilityLabel={`Explore ${catName} Table`}
+      accessibilityLabel={`Open ${cat.name} directory`}
       style={[
-        styles.categoryExploreBtn,
-        isHovered && styles.categoryExploreBtnHovered,
+        styles.categoryNavBtn,
+        isCompact && styles.categoryNavBtnMobile,
+        isHovered && styles.categoryNavBtnHovered,
       ]}
-      onPress={() => onPress(catId)}
-      activeOpacity={0.8}
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onPress={() => onPress(cat.id)}
+      activeOpacity={0.82}
+      {...(Platform.OS === 'web'
+        ? {
+            onMouseEnter: () => setIsHovered(true),
+            onMouseLeave: () => setIsHovered(false),
+          }
+        : {})}
     >
-      <Text
-        style={[
-          styles.categoryExploreBtnText,
-          isHovered && styles.categoryExploreBtnTextHovered,
-        ]}
-      >
-        Explore Table ↗
+      <View style={styles.categoryNavTopRow}>
+        <View style={[styles.categoryNavIconWrap, isHovered && styles.categoryNavIconWrapHovered]}>
+          <LucideIcon name={cat.iconName || 'map-pin'} size={15} color="#C5A46D" />
+        </View>
+        <View style={styles.categoryNavCountPill}>
+          <Text style={styles.categoryNavCountText}>{cat.count}</Text>
+        </View>
+      </View>
+      <Text style={styles.categoryNavTitle} numberOfLines={1}>
+        {cat.name}
       </Text>
     </TouchableOpacity>
   );
@@ -425,11 +434,8 @@ export default function HomeScreen({
       category: 'Swimming Pools',
       latitude: p.latitude != null ? p.latitude : p.lat,
       longitude: p.longitude != null ? p.longitude : p.lng,
-      location: p.location || p.address || (activeHotel?.city || ''),
+      location: p.address || p.location || '',
       hotelDistance: getEntityDistanceLabel(activeHotel, p, p.hotelDistance || p.distance),
-      timing: p.timing || p.timings || '6:00 AM - 9:00 PM',
-      offer: p.offer || 'Resident Access Available',
-      additionalInfo: p.additionalInfo || 'Swimming Pool',
     }));
     const seen = new Set();
     const merged = [];
@@ -444,12 +450,12 @@ export default function HomeScreen({
   }, [activeHotel, rawComponents]);
 
   const hotelDining = useMemo(() => {
-    const rawList = rawComponents.filter((c) => c.category === 'dining' || c.category === 'restaurants' || c.componentType === 1).map((c) => mapCompToGuestItem(c, 'BISTRO & DINING', 'Bistros & Dining'));
+    const rawList = rawComponents.filter((c) => c.category === 'dining' || c.category === 'restaurants' || c.category === 'cafes' || c.componentType === 1).map((c) => mapCompToGuestItem(c, 'BISTRO & DINING', c.category || 'Bistros & Dining'));
     const nearbyList = (activeHotel && activeHotel.nearby && (activeHotel.nearby.dining || activeHotel.nearby.restaurants) ? (activeHotel.nearby.dining || activeHotel.nearby.restaurants) : []).map((d) => ({
       ...d,
       componentType: 5,
       tag: d.tag || 'BISTRO & DINING',
-      category: 'Bistros & Dining',
+      category: d.category || 'Bistros & Dining',
       latitude: d.latitude != null ? d.latitude : d.lat,
       longitude: d.longitude != null ? d.longitude : d.lng,
     }));
@@ -508,7 +514,7 @@ export default function HomeScreen({
   }, [activeHotel, rawComponents]);
 
   const hotelFacilities = useMemo(() => {
-    const rawList = rawComponents.filter((c) => c.category === 'facilities' || (!['gyms', 'pools', 'dining', 'restaurants', 'takeaways', 'homeDelivery'].includes(c.category) && c.componentType === 5)).map((c) => mapCompToGuestItem(c, 'FACILITY', 'Facilities'));
+    const rawList = rawComponents.filter((c) => c.category === 'facilities' || (!['gyms', 'pools', 'dining', 'restaurants', 'cafes', 'takeaways', 'homeDelivery'].includes(c.category) && c.componentType === 5)).map((c) => mapCompToGuestItem(c, 'FACILITY', 'Facilities'));
     const nearbyList = (activeHotel && activeHotel.nearby && activeHotel.nearby.facilities ? activeHotel.nearby.facilities : []).map((f) => ({
       ...f,
       componentType: 5,
@@ -531,17 +537,14 @@ export default function HomeScreen({
     return (activeHotel?.nearby?.hospitals || []).map((h) => ({
       ...h,
       componentType: 4,
-      tag: h.isEmergency24x7 ? '24/7 EMERGENCY' : (h.tag || 'HOSPITAL & ICU'),
+      tag: h.isEmergency24x7 ? '24/7 EMERGENCY' : (h.tag || 'HOSPITAL'),
       category: 'Hospitals & Emergency',
       latitude: h.latitude ?? h.lat,
       longitude: h.longitude ?? h.lng,
-      location: h.address || h.place || h.location || (activeHotel?.city || ''),
+      location: h.address || h.place || h.location || '',
       hotelDistance: getEntityDistanceLabel(activeHotel, h, h.hotelDistance || h.distance),
-      likes: h.likes || null,
       rating: h.rating !== undefined && h.rating !== null ? h.rating : null,
-      timing: h.hours || '',
-      offer: h.emergencyAmbulance || '24/7 Priority Emergency Liaison',
-      additionalInfo: typeof h.facilities === 'string' ? h.facilities : (Array.isArray(h.facilities) ? h.facilities.join(' • ') : 'Emergency Care & ICU'),
+      timing: h.timings || h.hours || h.timing || '',
     }));
   }, [activeHotel]);
 
@@ -549,17 +552,14 @@ export default function HomeScreen({
     return (activeHotel?.nearby?.pharmacies || []).map((p) => ({
       ...p,
       componentType: 4,
-      tag: p.isOpen24x7 || p.is24x7 ? '24/7 CHEMIST' : (p.tag || 'PHARMACY'),
+      tag: p.isOpen24x7 || p.is24x7 ? '24/7 PHARMACY' : (p.tag || 'PHARMACY'),
       category: 'Pharmacies & Dispensary',
       latitude: p.latitude ?? p.lat,
       longitude: p.longitude ?? p.lng,
-      location: p.address || p.place || p.location || (activeHotel?.city || ''),
+      location: p.address || p.place || p.location || '',
       hotelDistance: getEntityDistanceLabel(activeHotel, p, p.hotelDistance || p.distance),
-      likes: p.likes || null,
       rating: p.rating !== undefined && p.rating !== null ? p.rating : null,
-      timing: p.hours || '',
-      offer: p.deliveryService || 'Doorstep Suite Delivery Available',
-      additionalInfo: p.shortDescription || p.subtitle || '24/7 Licensed Medical Dispensary',
+      timing: p.timings || p.hours || p.timing || '',
     }));
   }, [activeHotel]);
 
@@ -567,14 +567,12 @@ export default function HomeScreen({
     return (activeHotel?.nearby?.atms || []).map((a) => ({
       ...a,
       componentType: 4,
-      tag: a.tag || '24/7 ATM',
+      tag: a.tag || 'ATM',
       category: '24/7 ATMs & Banking',
       latitude: a.latitude ?? a.lat,
       longitude: a.longitude ?? a.lng,
-      location: a.location || a.address || `${activeHotel?.city || 'Local Area'}`,
-      timing: a.timing || '24 Hours Open',
-      offer: a.offer || 'Zero Surcharge for In-House Guests',
-      additionalInfo: a.additionalInfo || 'Touchless Cash Dispense',
+      location: a.address || a.location || '',
+      timing: a.timing || a.timings || a.hours || '',
     }));
   }, [activeHotel]);
 
@@ -582,35 +580,47 @@ export default function HomeScreen({
     return (activeHotel?.nearby?.spa || activeHotel?.nearby?.parlour || []).map((s) => ({
       ...s,
       componentType: 5,
-      tag: s.tag || 'BEAUTY & SPA',
-      category: 'Parlour & Spa',
+      tag: s.tag || 'SALONS & CARE',
+      category: 'Salons & Personal Care',
       latitude: s.latitude ?? s.lat,
       longitude: s.longitude ?? s.lng,
-      location: s.location || s.address || `${activeHotel?.city || 'Local Area'}`,
-      timing: s.timing || s.timings || '9:00 AM - 8:30 PM',
-      offer: s.offer || '15% Resident Spa Privilege',
-      additionalInfo: s.additionalInfo || 'Ayurvedic & Holistic Care',
+      location: s.address || s.location || '',
+      timing: s.timing || s.timings || s.hours || '',
     }));
   }, [activeHotel]);
 
   const hotelCafes = useMemo(() => {
-    const list = hotelDining.filter(
+    const directCafes = activeHotel?.nearby?.cafes || [];
+    const cafeComp = hotelDining.filter(
       (d) =>
+        String(d.category || '').toLowerCase() === 'cafes' ||
         (d.title && /cafe|bistro|coffee|roastery|bakery|kaapi/i.test(d.title)) ||
         (d.tag && /cafe|bistro|coffee|roastery|bakery|kaapi/i.test(d.tag)) ||
         (d.subtitle && /cafe|bistro|coffee|roastery|bakery/i.test(d.subtitle))
     );
-    return list.length > 0 ? list : hotelDining.slice(0, Math.ceil(hotelDining.length / 2));
-  }, [hotelDining]);
+    const seen = new Set();
+    const merged = [];
+    [...directCafes, ...cafeComp].forEach((item) => {
+      const k = (item.title || item.name || item.id || '').toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        merged.push(item);
+      }
+    });
+    return merged;
+  }, [activeHotel?.nearby?.cafes, hotelDining]);
 
   const hotelRestaurants = useMemo(() => {
-    const list = hotelDining.filter(
-      (d) =>
-        !((d.title && /cafe|bistro|coffee|roastery|bakery|kaapi/i.test(d.title)) ||
-          (d.tag && /cafe|bistro|coffee|roastery|bakery|kaapi/i.test(d.tag)))
-    );
-    return list.length > 0 ? list : hotelDining;
+    return hotelDining.filter((d) => String(d.category || '').toLowerCase() !== 'cafes');
   }, [hotelDining]);
+
+  const hotelShopping = useMemo(() => {
+    return Array.isArray(activeHotel?.nearby?.shopping) ? activeHotel.nearby.shopping : [];
+  }, [activeHotel?.nearby?.shopping]);
+
+  const hotelTransportation = useMemo(() => {
+    return Array.isArray(activeHotel?.nearby?.transportation) ? activeHotel.nearby.transportation : [];
+  }, [activeHotel?.nearby?.transportation]);
 
   const customCategoryItemsMap = useMemo(() => {
     const map = {};
@@ -706,129 +716,49 @@ export default function HomeScreen({
     return tabs;
   }, [allBottomItems.length, hotelCafes.length, hotelRestaurants.length, hotelGyms.length, hotelPools.length, hotelHospitals.length, hotelPharmacies.length, hotelSpa.length, hotelAtms.length, hotelTakeaway.length, hotelDelivery.length, activeHotel?.customCategories, customCategoryItemsMap]);
 
-  // Luxury Component Category Title Buttons (Direct Table Redirection & Distinct Themes)
-  const categoryTitleCards = useMemo(() => [
-    {
-      id: 'cafes',
-      name: 'Cafes & Bistros',
-      tagline: 'Specialty roasts, patisseries & breakfast',
-      icon: '☕',
-      count: hotelCafes.length,
-      primaryColor: '#F59E0B',
-      secondaryColor: '#D97706',
-      badgeBg: 'rgba(245, 158, 11, 0.22)',
-      badgeText: '#FDE68A',
-      borderColor: 'rgba(245, 158, 11, 0.35)',
-    },
-    {
-      id: 'hospitals',
-      name: 'Emergency Hospitals',
-      tagline: '24/7 Trauma desk, ICU & cardiac care',
-      icon: '🏥',
-      count: hotelHospitals.length,
-      primaryColor: '#EF4444',
-      secondaryColor: '#06B6D4',
-      badgeBg: 'rgba(239, 68, 68, 0.22)',
-      badgeText: '#FCA5A5',
-      borderColor: 'rgba(239, 68, 68, 0.35)',
-    },
-    {
-      id: 'pharmacies',
-      name: '24/7 Pharmacies',
-      tagline: 'Licensed chemists, OTC & room delivery',
-      icon: '💊',
-      count: hotelPharmacies.length,
-      primaryColor: '#10B981',
-      secondaryColor: '#34D399',
-      badgeBg: 'rgba(16, 185, 129, 0.22)',
-      badgeText: '#6EE7B7',
-      borderColor: 'rgba(16, 185, 129, 0.35)',
-    },
-    {
-      id: 'gyms',
-      name: 'Wellness & Gyms',
-      tagline: 'Strength training, yoga & day passes',
-      icon: '⚡',
-      count: hotelGyms.length,
-      primaryColor: '#00F0FF',
-      secondaryColor: '#3B82F6',
-      badgeBg: 'rgba(0, 240, 255, 0.22)',
-      badgeText: '#A5F3FC',
-      borderColor: 'rgba(0, 240, 255, 0.35)',
-    },
-    {
-      id: 'restaurants',
-      name: 'Fine Dining & Cuisine',
-      tagline: 'Palace courtyards, thalis & candlelight tables',
-      icon: '🍷',
-      count: hotelRestaurants.length,
-      primaryColor: '#E2C082',
-      secondaryColor: '#BE123C',
-      badgeBg: 'rgba(226, 192, 130, 0.22)',
-      badgeText: '#FDE68A',
-      borderColor: 'rgba(226, 192, 130, 0.35)',
-    },
-    {
-      id: 'pools',
-      name: 'Swimming Pools',
-      tagline: 'Heated infinity basins & cabana service',
-      icon: '🌊',
-      count: hotelPools.length,
-      primaryColor: '#38BDF8',
-      secondaryColor: '#0284C7',
-      badgeBg: 'rgba(56, 189, 248, 0.22)',
-      badgeText: '#BAE6FD',
-      borderColor: 'rgba(56, 189, 248, 0.35)',
-    },
-    {
-      id: 'spa',
-      name: 'Parlour & Spa',
-      tagline: 'Ayurvedic treatments, steam & salon care',
-      icon: '🌿',
-      count: hotelSpa.length,
-      primaryColor: '#C084FC',
-      secondaryColor: '#F472B6',
-      badgeBg: 'rgba(192, 132, 252, 0.22)',
-      badgeText: '#E9D5FF',
-      borderColor: 'rgba(192, 132, 252, 0.35)',
-    },
-    {
-      id: 'takeaway',
-      name: 'Express Takeaway',
-      tagline: 'Curated 10-15 min travel food packaging',
-      icon: '🥡',
-      count: hotelTakeaway.length,
-      primaryColor: '#FB923C',
-      secondaryColor: '#EA580C',
-      badgeBg: 'rgba(251, 146, 60, 0.22)',
-      badgeText: '#FED7AA',
-      borderColor: 'rgba(251, 146, 60, 0.35)',
-    },
-    {
-      id: 'delivery',
-      name: 'Suite Delivery',
-      tagline: 'Late-night gourmet dishes to your suite door',
-      icon: '🛵',
-      count: hotelDelivery.length,
-      primaryColor: '#22C55E',
-      secondaryColor: '#10B981',
-      badgeBg: 'rgba(34, 197, 94, 0.22)',
-      badgeText: '#BBF7D0',
-      borderColor: 'rgba(34, 197, 94, 0.35)',
-    },
-    {
-      id: 'atms',
-      name: '24/7 ATMs & Cash',
-      tagline: 'Guarded cash dispensers for Visa & Mastercard',
-      icon: '🏧',
-      count: hotelAtms.length,
-      primaryColor: '#94A3B8',
-      secondaryColor: '#F59E0B',
-      badgeBg: 'rgba(148, 163, 184, 0.22)',
-      badgeText: '#E2E8F0',
-      borderColor: 'rgba(148, 163, 184, 0.35)',
-    },
-  ], [hotelCafes.length, hotelHospitals.length, hotelPharmacies.length, hotelGyms.length, hotelRestaurants.length, hotelPools.length, hotelSpa.length, hotelTakeaway.length, hotelDelivery.length, hotelAtms.length]);
+  // Compact Equal-Sized Category Navigation Definitions (Strict Real Data & Lucide Icons)
+  const categoryTitleCards = useMemo(() => {
+    const customNavItems = (activeHotel?.customCategories || []).map((c) => {
+      const key = c.key || c.id;
+      return {
+        id: key,
+        name: c.name || c.label || key,
+        iconName: 'sparkles',
+        count: (customCategoryItemsMap[key] || []).length,
+      };
+    });
+
+    return [
+      { id: 'cafes', name: 'Cafes & Bistros', iconName: 'coffee', count: hotelCafes.length },
+      { id: 'hospitals', name: 'Emergency Hospitals', iconName: 'cross', count: hotelHospitals.length },
+      { id: 'pharmacies', name: '24/7 Pharmacies', iconName: 'pill', count: hotelPharmacies.length },
+      { id: 'gyms', name: 'Wellness & Gyms', iconName: 'dumbbell', count: hotelGyms.length },
+      { id: 'restaurants', name: 'Fine Dining & Cuisine', iconName: 'utensils', count: hotelRestaurants.length },
+      { id: 'pools', name: 'Swimming Pools', iconName: 'waves', count: hotelPools.length },
+      { id: 'shopping', name: 'Shopping & Retail', iconName: 'shopping-bag', count: hotelShopping.length },
+      { id: 'spa', name: 'Salons & Personal Care', iconName: 'sparkles', count: hotelSpa.length },
+      { id: 'transportation', name: 'Transportation Services', iconName: 'car', count: hotelTransportation.length },
+      { id: 'takeaway', name: 'Express Takeaway', iconName: 'shopping-bag', count: hotelTakeaway.length },
+      { id: 'delivery', name: 'Suite Delivery', iconName: 'truck', count: hotelDelivery.length },
+      { id: 'atms', name: '24/7 ATMs', iconName: 'credit-card', count: hotelAtms.length },
+      ...customNavItems,
+    ];
+  }, [
+    hotelCafes.length,
+    hotelHospitals.length,
+    hotelPharmacies.length,
+    hotelGyms.length,
+    hotelRestaurants.length,
+    hotelPools.length,
+    hotelShopping.length,
+    hotelSpa.length,
+    hotelTransportation.length,
+    hotelTakeaway.length,
+    hotelDelivery.length,
+    hotelAtms.length,
+    activeHotel?.customCategories,
+    customCategoryItemsMap,
+  ]);
 
   const handleCategoryButtonClick = (catId) => {
     if (onNavigateToCategory) {
@@ -839,6 +769,61 @@ export default function HomeScreen({
       }
     }
   };
+
+  const renderBottomCategoryNavigation = (compact = false) => (
+    <View style={styles.bottomSectionWrapper}>
+      <View style={styles.bottomSectionHeaderRow}>
+        <View style={styles.bottomHeaderLeft}>
+          <Text style={styles.bottomSectionTitle}>Guest Amenities & Nearby Directories</Text>
+          <Text style={styles.bottomSectionSub} numberOfLines={1}>
+            Select a category to open its dedicated local directory around {activeHotel?.name || 'your stay'}
+          </Text>
+        </View>
+
+        {!compact && (
+          <View style={styles.categoryScrollControls}>
+            <TouchableOpacity
+              style={styles.categoryScrollBtn}
+              onPress={scrollCategoryLeft}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Scroll categories left"
+            >
+              <LucideIcon name="chevron-left" size={15} color="#C5A46D" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.categoryScrollBtn}
+              onPress={scrollCategoryRight}
+              activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="Scroll categories right"
+            >
+              <LucideIcon name="chevron-right" size={15} color="#C5A46D" />
+            </TouchableOpacity>
+          </View>
+        )}
+      </View>
+
+      <ScrollView
+        ref={compact ? undefined : categoryScrollRef}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        onScroll={compact ? undefined : (e) => setCategoryScrollX(e.nativeEvent.contentOffset.x)}
+        scrollEventThrottle={16}
+        contentContainerStyle={styles.categoryHorizontalTrack}
+        style={styles.categoryHorizontalScrollView}
+      >
+        {categoryTitleCards.map((cat) => (
+          <CategoryNavButton
+            key={cat.id}
+            cat={cat}
+            isCompact={compact}
+            onPress={handleCategoryButtonClick}
+          />
+        ))}
+      </ScrollView>
+    </View>
+  );
 
   // URL Hash Listener for direct deep-linking e.g. #/guest/place/:id
   useEffect(() => {
@@ -1007,96 +992,8 @@ export default function HomeScreen({
             </View>
           </View>
 
-          {/* 3. BOTTOM SECTION: COMPONENT CATEGORY TITLE BUTTONS (HORIZONTAL SCROLL BAR) */}
-          <View style={styles.bottomSectionWrapper}>
-            {/* Header with Title, Info, and Scroll Controls */}
-            <View style={styles.bottomSectionHeaderRow}>
-              <View style={styles.bottomHeaderLeft}>
-                <View style={styles.bottomTitleRow}>
-                  <Text style={styles.bottomSectionTitle}>
-                    ✦ GUEST AMENITIES & NEARBY DIRECTORIES
-                  </Text>
-                  <View style={styles.directoryActivePill}>
-                    <Text style={styles.directoryActivePillText}>10 CATEGORIES · THEMED INFORMATION TABLES</Text>
-                  </View>
-                </View>
-                <Text style={styles.bottomSectionSub}>
-                  Click any category title button to open its dedicated information table with operating hours, emergency availability and turn-by-turn routing from {activeHotel?.name || 'your stay'}.
-                </Text>
-              </View>
-
-              {/* Horizontal Scroll Arrow Buttons */}
-              <View style={styles.categoryScrollControls}>
-                <TouchableOpacity
-                  style={styles.categoryScrollBtn}
-                  onPress={scrollCategoryLeft}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel="Scroll categories left"
-                >
-                  <Text style={styles.categoryScrollBtnText}>‹</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.categoryScrollBtn}
-                  onPress={scrollCategoryRight}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel="Scroll categories right"
-                >
-                  <Text style={styles.categoryScrollBtnText}>›</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-
-            {/* Horizontal Scrolling Bar */}
-            <ScrollView
-              ref={categoryScrollRef}
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              onScroll={(e) => setCategoryScrollX(e.nativeEvent.contentOffset.x)}
-              scrollEventThrottle={16}
-              contentContainerStyle={styles.categoryHorizontalTrack}
-              style={styles.categoryHorizontalScrollView}
-            >
-              {categoryTitleCards.map((cat) => (
-                <View
-                  key={cat.id}
-                  style={[
-                    styles.categoryTitleCardHorizontal,
-                    {
-                      borderLeftColor: cat.primaryColor,
-                      borderLeftWidth: 3.5,
-                      borderColor: cat.borderColor,
-                    },
-                  ]}
-                >
-                  <View style={styles.categoryCardHeader}>
-                    <View style={[styles.categoryCardIconBox, { backgroundColor: cat.badgeBg, borderColor: cat.borderColor }]}>
-                      <Text style={styles.categoryCardIcon}>{cat.icon}</Text>
-                    </View>
-                    <View style={[styles.categoryCountBadge, { backgroundColor: cat.badgeBg }]}>
-                      <Text style={[styles.categoryCountBadgeText, { color: cat.badgeText }]}>
-                        {cat.count} {cat.count === 1 ? 'Place' : 'Places'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <Text style={styles.categoryCardTitle} numberOfLines={1}>{cat.name}</Text>
-                  <Text style={styles.categoryCardTagline} numberOfLines={2}>
-                    {cat.tagline}
-                  </Text>
-
-                  <View style={styles.categoryCardActionRow}>
-                    <CategoryExploreButton
-                      catId={cat.id}
-                      catName={cat.name}
-                      onPress={handleCategoryButtonClick}
-                    />
-                  </View>
-                </View>
-              ))}
-            </ScrollView>
-          </View>
+          {/* 3. BOTTOM SECTION: COMPACT EQUAL-SIZED CATEGORY NAVIGATION */}
+          {renderBottomCategoryNavigation(false)}
         </View>
       ) : (
         /* Mobile / Tablet View: Responsive Stacking */
@@ -1185,70 +1082,8 @@ export default function HomeScreen({
             )}
           </View>
 
-          {/* 3. BOTTOM SECTION: COMPONENT CATEGORY TITLE BUTTONS */}
-          <View style={styles.bottomSectionWrapper}>
-            <View style={styles.bottomSectionHeaderRow}>
-              <View style={styles.bottomHeaderLeft}>
-                <View style={styles.bottomTitleRow}>
-                  <Text style={styles.bottomSectionTitle}>
-                    ✦ GUEST AMENITIES & NEARBY DIRECTORIES
-                  </Text>
-                  <View style={styles.directoryActivePill}>
-                    <Text style={styles.directoryActivePillText}>10 CATEGORIES · THEMED INFORMATION TABLES</Text>
-                  </View>
-                </View>
-                <Text style={styles.bottomSectionSub}>
-                  Click any category title button to open its dedicated information table with operating hours, emergency availability and turn-by-turn routing from {activeHotel?.name || 'your stay'}.
-                </Text>
-              </View>
-            </View>
-
-            {/* Category Title Buttons Horizontal Scroll Bar */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.categoryHorizontalTrack}
-              style={styles.categoryHorizontalScrollView}
-            >
-              {categoryTitleCards.map((cat) => (
-                <View
-                  key={cat.id}
-                  style={[
-                    styles.categoryTitleCardHorizontal,
-                    {
-                      borderLeftColor: cat.primaryColor,
-                      borderLeftWidth: 3.5,
-                      borderColor: cat.borderColor,
-                    },
-                  ]}
-                >
-                  <View style={styles.categoryCardHeader}>
-                    <View style={[styles.categoryCardIconBox, { backgroundColor: cat.badgeBg, borderColor: cat.borderColor }]}>
-                      <Text style={styles.categoryCardIcon}>{cat.icon}</Text>
-                    </View>
-                    <View style={[styles.categoryCountBadge, { backgroundColor: cat.badgeBg }]}>
-                      <Text style={[styles.categoryCountBadgeText, { color: cat.badgeText }]}>
-                        {cat.count} {cat.count === 1 ? 'Place' : 'Places'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <Text style={styles.categoryCardTitle} numberOfLines={1}>{cat.name}</Text>
-                  <Text style={styles.categoryCardTagline} numberOfLines={2}>
-                    {cat.tagline}
-                  </Text>
-
-                  <View style={styles.categoryCardActionRow}>
-                    <CategoryExploreButton
-                      catId={cat.id}
-                      catName={cat.name}
-                      onPress={handleCategoryButtonClick}
-                    />
-                  </View>
-                </View>
-              ))}
-            </ScrollView>
-          </View>
+          {/* 3. BOTTOM SECTION: COMPACT EQUAL-SIZED CATEGORY NAVIGATION */}
+          {renderBottomCategoryNavigation(true)}
         </ScrollView>
       )}
 
@@ -1320,12 +1155,12 @@ export default function HomeScreen({
 const styles = StyleSheet.create({
   screenContainer: {
     flex: 1,
-    backgroundColor: '#070A12',
+    backgroundColor: '#101114',
     flexDirection: 'column',
     minHeight: 0,
     ...Platform.select({
       web: {
-        minHeight: '100vh',
+        minHeight: '100dvh',
         overflowY: 'auto',
         overflowX: 'hidden',
       },
@@ -1531,15 +1366,15 @@ const styles = StyleSheet.create({
   // 2. Desktop 5-Quadrant Master Container
   desktopContainer: {
     flex: 1,
-    paddingHorizontal: 8,
-    paddingTop: 1,
+    paddingHorizontal: 10,
+    paddingTop: 2,
     paddingBottom: 6,
-    justifyContent: 'flex-start',
+    justifyContent: 'space-between',
     display: 'flex',
     flexDirection: 'column',
     ...Platform.select({
       web: {
-        minHeight: 'calc(100vh - 36px - 22px)',
+        minHeight: 'calc(100dvh - 58px)',
         overflowY: 'auto',
         overflowX: 'hidden',
         boxSizing: 'border-box',
@@ -1550,13 +1385,13 @@ const styles = StyleSheet.create({
     }),
   },
   middleRow: {
-    minHeight: 180,
-    maxHeight: 260,
+    flex: 1,
+    minHeight: 200,
+    maxHeight: 350,
     flexDirection: 'row',
     gap: 8,
     marginVertical: 4,
     alignItems: 'stretch',
-    flexShrink: 0,
   },
   sideColumn: {
     flex: 28,
@@ -1707,34 +1542,30 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
   },
 
-  // 4. Bottom Section Wrapper & Schema Table Styles
+  // 4. Compact Bottom Section Category Navigation Bar (#101114 / #1C1D21 / #C5A46D / #2A2B31)
   bottomSectionWrapper: {
     width: '100%',
     flexDirection: 'column',
-    marginTop: 4,
-    marginBottom: 8,
-    gap: 3,
+    backgroundColor: '#101114',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginTop: 2,
+    marginBottom: 2,
+    gap: 6,
     flexShrink: 0,
   },
   bottomSectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: 6,
-    paddingHorizontal: 4,
-    marginBottom: 1,
-  },
-  bottomTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
     gap: 8,
-    marginBottom: 1,
   },
   bottomHeaderLeft: {
     flex: 1,
-    minWidth: 240,
+    minWidth: 200,
   },
   categoryScrollControls: {
     flexDirection: 'row',
@@ -1746,71 +1577,32 @@ const styles = StyleSheet.create({
     width: 26,
     height: 26,
     borderRadius: 6,
-    backgroundColor: 'rgba(226, 192, 130, 0.12)',
+    backgroundColor: '#1C1D21',
     borderWidth: 1,
-    borderColor: 'rgba(226, 192, 130, 0.3)',
+    borderColor: '#2A2B31',
     alignItems: 'center',
     justifyContent: 'center',
     ...Platform.select({
       web: {
         cursor: 'pointer',
-        transition: 'all 0.15s ease-in-out',
+        transition: 'border-color 0.15s ease',
       },
     }),
   },
-  categoryScrollBtnText: {
-    color: '#E2C082',
-    fontSize: 16,
+  bottomSectionTitle: {
+    color: '#F2EFE8',
+    fontSize: 12.5,
     fontWeight: '700',
-    lineHeight: 18,
-  },
-  dedicatedDirectoryBtn: {
-    paddingVertical: 5,
-    paddingHorizontal: 12,
-    backgroundColor: 'rgba(226, 192, 130, 0.15)',
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: '#E2C082',
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  dedicatedDirectoryBtnText: {
-    color: '#E2C082',
-    fontSize: 11,
-    fontWeight: '800',
     letterSpacing: 0.3,
   },
-  bottomSectionTitle: {
-    color: '#E2C082',
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
   bottomSectionSub: {
-    color: '#94A3B8',
-    fontSize: 8.5,
+    color: '#A5A39D',
+    fontSize: 10.5,
     marginTop: 1,
-    lineHeight: 12,
-  },
-  directoryActivePill: {
-    paddingVertical: 1.5,
-    paddingHorizontal: 6,
-    borderRadius: 4,
-    backgroundColor: 'rgba(226, 192, 130, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(226, 192, 130, 0.3)',
-    flexShrink: 0,
-  },
-  directoryActivePillText: {
-    color: '#E2C082',
-    fontSize: 8,
-    fontWeight: '800',
-    letterSpacing: 0.4,
+    lineHeight: 14,
   },
   categoryHorizontalScrollView: {
     width: '100%',
-    marginTop: 2,
     ...Platform.select({
       web: {
         overflowX: 'auto',
@@ -1821,173 +1613,80 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 2,
-    paddingVertical: 2,
+    paddingVertical: 1,
   },
-  categoryTitleCardHorizontal: {
-    width: 210,
-    minWidth: 210,
-    maxWidth: 210,
-    height: 126,
-    minHeight: 126,
-    backgroundColor: '#13151D',
+  categoryNavBtn: {
+    width: 188,
+    minWidth: 188,
+    maxWidth: 188,
+    height: 66,
+    minHeight: 66,
+    maxHeight: 66,
+    backgroundColor: '#1C1D21',
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    paddingVertical: 8,
+    borderColor: '#2A2B31',
     paddingHorizontal: 11,
+    paddingVertical: 9,
     justifyContent: 'space-between',
     flexShrink: 0,
     ...Platform.select({
       web: {
-        cursor: 'default',
+        cursor: 'pointer',
         userSelect: 'none',
         boxSizing: 'border-box',
-        boxShadow: '0 4px 14px rgba(0, 0, 0, 0.35)',
+        transition: 'border-color 0.16s ease, background-color 0.16s ease',
       },
     }),
   },
-  categoryButtonsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 3,
-    paddingHorizontal: 2,
+  categoryNavBtnMobile: {
+    width: 178,
+    minWidth: 178,
+    maxWidth: 178,
+    height: 66,
+    minHeight: 66,
+    maxHeight: 66,
   },
-  desktopCategoryGrid: {
-    ...Platform.select({
-      web: {
-        display: 'grid',
-        gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
-        gap: '6px',
-        width: '100%',
-      },
-    }),
+  categoryNavBtnHovered: {
+    borderColor: '#C5A46D',
+    backgroundColor: '#23242A',
   },
-  mobileCategoryGrid: {
-    ...Platform.select({
-      web: {
-        display: 'grid',
-        gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))',
-        gap: '6px',
-        width: '100%',
-      },
-    }),
-  },
-  categoryTitleCard: {
-    flexGrow: 1,
-    flexBasis: 160,
-    backgroundColor: '#13151D',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.08)',
-    paddingVertical: 6,
-    paddingHorizontal: 9,
-    justifyContent: 'space-between',
-    height: 120,
-    minHeight: 120,
-    minWidth: 0,
-    overflow: 'hidden',
-    ...Platform.select({
-      web: {
-        cursor: 'default',
-        userSelect: 'none',
-        boxSizing: 'border-box',
-      },
-    }),
-  },
-  categoryCardHeader: {
+  categoryNavTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 3,
   },
-  categoryCardIconBox: {
-    width: 25,
-    height: 25,
-    borderRadius: 5,
+  categoryNavIconWrap: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  categoryNavIconWrapHovered: {
+    borderColor: 'rgba(197, 164, 109, 0.5)',
+  },
+  categoryNavCountPill: {
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 10,
+    backgroundColor: '#15161A',
     borderWidth: 1,
+    borderColor: '#2A2B31',
   },
-  categoryCardIcon: {
-    fontSize: 13,
-  },
-  categoryCountBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1.5,
-    borderRadius: 8,
-  },
-  categoryCountBadgeText: {
-    fontSize: 8.5,
+  categoryNavCountText: {
+    color: '#A5A39D',
+    fontSize: 10.5,
     fontWeight: '700',
   },
-  categoryCardTitle: {
-    color: '#F8FAFC',
+  categoryNavTitle: {
+    color: '#F2EFE8',
     fontSize: 11.5,
-    fontWeight: '800',
-    marginBottom: 1,
-    letterSpacing: 0.2,
-  },
-  categoryCardTagline: {
-    color: '#94A3B8',
-    fontSize: 8.5,
-    lineHeight: 11.5,
-    marginBottom: 3,
-  },
-  categoryCardActionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-start',
-    marginTop: 'auto',
-  },
-  categoryExploreBtn: {
-    backgroundColor: '#25231E',
-    borderWidth: 1,
-    borderColor: '#C5A46D',
-    borderRadius: 7,
-    paddingVertical: 4.5,
-    paddingHorizontal: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    ...Platform.select({
-      web: {
-        cursor: 'pointer',
-        transition: 'all 0.2s ease-in-out',
-      },
-    }),
-  },
-  categoryExploreBtnHovered: {
-    backgroundColor: '#C5A46D',
-    borderColor: '#C5A46D',
-  },
-  categoryExploreBtnText: {
-    color: '#E4C58D',
-    fontSize: 9.5,
-    fontWeight: '600',
-    letterSpacing: 0.25,
-    ...Platform.select({
-      web: {
-        transition: 'color 0.2s ease-in-out',
-      },
-    }),
-  },
-  categoryExploreBtnTextHovered: {
-    color: '#25231E',
-  },
-  categoryActionPill: {
-    paddingVertical: 3,
-    paddingHorizontal: 7,
-    borderRadius: 5,
-    borderWidth: 1,
-    backgroundColor: 'rgba(255, 255, 255, 0.03)',
-  },
-  categoryActionPillText: {
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.2,
+    fontWeight: '700',
+    letterSpacing: 0.1,
   },
   viewModeToggleRow: {
     flexDirection: 'row',

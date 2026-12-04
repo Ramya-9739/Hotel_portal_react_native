@@ -23,6 +23,20 @@ class ApiService {
   constructor() {
     this.baseUrl = BASE_URL;
     this.apiUrl = DEFAULT_API_URL;
+    this.authToken = null;
+    this.unauthorizedHandler = null;
+  }
+
+  setUnauthorizedHandler(fn) {
+    this.unauthorizedHandler = typeof fn === 'function' ? fn : null;
+  }
+
+  notifyIfUnauthorized(res) {
+    if (res && res.status === 401 && typeof this.unauthorizedHandler === 'function') {
+      try {
+        this.unauthorizedHandler();
+      } catch (e) {}
+    }
   }
 
   setAuthToken(token) {
@@ -77,6 +91,7 @@ class ApiService {
 
       const json = await response.json();
       if (!response.ok) {
+        this.notifyIfUnauthorized(response);
         throw new Error(`[HTTP ${response.status}] ${targetUrl} failed: ${json.error || json.message || response.statusText}`);
       }
 
@@ -111,6 +126,7 @@ class ApiService {
       const propId = componentData.hotelPropertyId || '1000000001';
 
       const payload = {
+        ...componentData,
         componentTypeId: compTypeId,
         hotelPropertyId: String(propId),
         title: componentData.title || componentData.name || 'Untitled Component',
@@ -118,21 +134,23 @@ class ApiService {
         description: componentData.description || componentData.subTitle || componentData.subtitle || '',
         category: category,
         location: componentData.location || componentData.address || '',
-        rating: componentData.rating ? parseFloat(componentData.rating) : 4.8,
+        rating: componentData.rating !== undefined && componentData.rating !== null && componentData.rating !== '' ? parseFloat(componentData.rating) : null,
         timings: componentData.timings || componentData.hours || componentData.timing || '',
-        price: componentData.price || componentData.passPrice || componentData.minOrder || '',
+        price: componentData.price || componentData.priceRange || componentData.passPrice || componentData.minOrder || componentData.entryFee || '',
         link: componentData.link || componentData.websiteUrl || componentData.externalUrl || '',
         imageLink: componentData.imageLink || '',
         likes: componentData.likes || 0,
         availability: componentData.availability || 'Available',
+        isActive: componentData.isActive !== false,
         cuisine: componentData.cuisine || '',
         takeaway: Boolean(componentData.takeaway || componentData.takeawayEnabled),
         homeDelivery: Boolean(componentData.homeDelivery || componentData.homeDeliveryEnabled),
         distance: componentData.distance || componentData.hotelDistance || '',
         hotelDistance: componentData.hotelDistance || componentData.distance || '',
         address: componentData.address || componentData.location || '',
-        latitude: componentData.latitude != null ? componentData.latitude : (componentData.lat != null ? componentData.lat : null),
-        longitude: componentData.longitude != null ? componentData.longitude : (componentData.lng != null ? componentData.lng : null),
+        latitude: componentData.latitude != null && componentData.latitude !== '' ? Number(componentData.latitude) : (componentData.lat != null && componentData.lat !== '' ? Number(componentData.lat) : null),
+        longitude: componentData.longitude != null && componentData.longitude !== '' ? Number(componentData.longitude) : (componentData.lng != null && componentData.lng !== '' ? Number(componentData.lng) : null),
+        contactNumber: componentData.contactNumber || componentData.phone || '',
         priceRange: componentData.priceRange || componentData.price || '',
         passPrice: componentData.passPrice || componentData.price || '',
         minOrder: componentData.minOrder || componentData.price || '',
@@ -453,6 +471,66 @@ class ApiService {
     }
     const cleanAddress = doc.hotelAddress || '';
     const cityGuess = doc.city || cleanAddress.split(',').slice(-2, -1)[0]?.trim() || '';
+    const extractIndianState = (rawState, addressStr, cityStr) => {
+      if (rawState && String(rawState).trim()) return String(rawState).trim();
+      const source = `${addressStr || ''} ${cityStr || ''}`.toLowerCase();
+      const knownStates = [
+        'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
+        'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka',
+        'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram',
+        'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu',
+        'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
+        'Delhi', 'New Delhi', 'Chandigarh', 'Puducherry', 'Jammu and Kashmir', 'Ladakh',
+      ];
+      for (const s of knownStates) {
+        if (source.includes(s.toLowerCase())) {
+          return s === 'New Delhi' ? 'Delhi' : s;
+        }
+      }
+      const cityToState = {
+        sehore: 'Madhya Pradesh',
+        bhopal: 'Madhya Pradesh',
+        indore: 'Madhya Pradesh',
+        chennai: 'Tamil Nadu',
+        madurai: 'Tamil Nadu',
+        coimbatore: 'Tamil Nadu',
+        bodhgaya: 'Bihar',
+        gaya: 'Bihar',
+        patna: 'Bihar',
+        bengaluru: 'Karnataka',
+        bangalore: 'Karnataka',
+        mysuru: 'Karnataka',
+        mumbai: 'Maharashtra',
+        pune: 'Maharashtra',
+        jaipur: 'Rajasthan',
+        udaipur: 'Rajasthan',
+        kochi: 'Kerala',
+        hyderabad: 'Telangana',
+        kolkata: 'West Bengal',
+        delhi: 'Delhi',
+        varanasi: 'Uttar Pradesh',
+        agra: 'Uttar Pradesh',
+        lucknow: 'Uttar Pradesh',
+        panaji: 'Goa',
+        ahmedabad: 'Gujarat',
+        chandigarh: 'Chandigarh',
+        guwahati: 'Assam',
+        bhubaneswar: 'Odisha',
+        shimla: 'Himachal Pradesh',
+        dehradun: 'Uttarakhand',
+      };
+      const normalizedCity = String(cityStr || '').trim().toLowerCase();
+      if (normalizedCity && cityToState[normalizedCity]) return cityToState[normalizedCity];
+      const parts = String(addressStr || '').split(',').map((p) => p.trim()).filter(Boolean);
+      for (let i = parts.length - 1; i >= 0; i--) {
+        const cleaned = parts[i].replace(/\b\d{6}\b/g, '').trim();
+        if (cleaned && !/india/i.test(cleaned) && cleaned.toLowerCase() !== normalizedCity && cleaned.length > 2) {
+          return cleaned;
+        }
+      }
+      return 'Unspecified';
+    };
+    const stateGuess = extractIndianState(doc.state, cleanAddress, cityGuess);
 
     return {
       id: doc.hotelPropertyId || doc._id || doc.id,
@@ -465,6 +543,7 @@ class ApiService {
       address: cleanAddress,
       location: cleanAddress,
       city: cityGuess || 'Local Area',
+      state: stateGuess,
       latitude: lat != null ? lat : doc.latitude,
       longitude: lng != null ? lng : doc.longitude,
       lat: lat != null ? lat : doc.latitude,
@@ -476,9 +555,10 @@ class ApiService {
       images: Array.isArray(doc.images) && doc.images.length > 0 ? doc.images : (doc.imageLink ? [doc.imageLink] : []),
       availability: doc.availability || 'Available',
       paymentMethods: doc.paymentMethods || ['UPI', 'Credit Card', 'Cash', 'Net Banking'],
-      paidTill: doc.paidTill,
-      status: doc.status || 'pending',
-      rejectionReason: doc.rejectionReason || '',
+      paidTill: doc.paidTill ?? null,
+      status: doc.status || 'approved',
+      createdAt: doc.createdAt || null,
+      updatedAt: doc.updatedAt || null,
       nearby: doc.nearby || undefined,
     };
   }
@@ -503,14 +583,13 @@ class ApiService {
       images: Array.isArray(data.images) ? data.images : (data.imageLink ? [data.imageLink] : []),
       paymentMethods: data.paymentMethods || ['UPI', 'Credit Card', 'Cash', 'Net Banking'],
       availability: data.availability || 'Available',
-      paidTill: data.paidTill || (Date.now() + 365 * 86400000),
-      status: data.status || 'pending',
-      rejectionReason: data.rejectionReason || '',
+      ...(data.paidTill ? { paidTill: data.paidTill } : {}),
+      status: data.status || 'approved',
       nearby: data.nearby || undefined,
     };
   }
 
-  // Public Guest API: Strictly loads ONLY approved hotels from the backend
+  // Public Guest API: Strictly loads published/active hotels from the backend
   async fetchPublicHotels() {
     try {
       const url = `${BASE_URL}/api/hotel-properties/public`;
@@ -529,65 +608,22 @@ class ApiService {
     }
   }
 
-  // Super Admin API: Loads pending hotels awaiting approval
-  async fetchPendingHotels() {
+  // Super Admin API: Loads all registered platform administrators & hotel owners
+  async fetchAdmins() {
     try {
-      const url = `${BASE_URL}/api/hotel-properties/pending`;
+      const url = `${BASE_URL}/api/hotel-admins`;
       console.log(`[REST API] GET ${url}`);
       const res = await fetch(url, { headers: this.getHeaders() });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error(`[HTTP ${res.status}] GET ${url} failed: ${json.error || res.statusText}`);
       }
       const list = Array.isArray(json.data) ? json.data : (Array.isArray(json) ? json : []);
-      const mapped = list.map((doc) => this.mapHotelPropertyToFrontend(doc));
-      return { success: true, data: mapped };
+      return { success: true, data: list };
     } catch (err) {
-      console.error(`[REST API Error] fetchPendingHotels failed:`, err.message);
+      console.error(`[REST API Error] fetchAdmins failed:`, err.message);
       return { success: false, error: err.message, data: [] };
-    }
-  }
-
-  // Super Admin API: Approve a hotel
-  async approveHotel(id) {
-    try {
-      const url = `${BASE_URL}/api/hotel-properties/${encodeURIComponent(id)}/approve`;
-      console.log(`[REST API] PATCH ${url}`);
-      const res = await fetch(url, {
-        method: 'PATCH',
-        headers: this.getHeaders(),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(`[HTTP ${res.status}] PATCH ${url} failed: ${json.error || res.statusText}`);
-      }
-      const mapped = this.mapHotelPropertyToFrontend(json.data);
-      return { success: true, data: mapped };
-    } catch (err) {
-      console.error(`[REST API Error] approveHotel failed:`, err.message);
-      throw err;
-    }
-  }
-
-  // Super Admin API: Reject a hotel with a rejection reason
-  async rejectHotel(id, rejectionReason) {
-    try {
-      const url = `${BASE_URL}/api/hotel-properties/${encodeURIComponent(id)}/reject`;
-      console.log(`[REST API] PATCH ${url}`);
-      const res = await fetch(url, {
-        method: 'PATCH',
-        headers: this.getHeaders(),
-        body: JSON.stringify({ rejectionReason }),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        throw new Error(`[HTTP ${res.status}] PATCH ${url} failed: ${json.error || res.statusText}`);
-      }
-      const mapped = this.mapHotelPropertyToFrontend(json.data);
-      return { success: true, data: mapped };
-    } catch (err) {
-      console.error(`[REST API Error] rejectHotel failed:`, err.message);
-      throw err;
     }
   }
 
@@ -614,6 +650,7 @@ class ApiService {
       });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error('[HTTP ' + res.status + '] GET ' + url + ' failed: ' + (json.error || res.statusText));
       }
       const list = Array.isArray(json.data) ? json.data : (Array.isArray(json) ? json : []);
@@ -668,6 +705,7 @@ class ApiService {
       });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error('[HTTP ' + res.status + '] GET ' + url + ' failed: ' + (json.error || res.statusText));
       }
 
@@ -721,6 +759,7 @@ class ApiService {
       const res = await fetch(url, { headers: this.getHeaders() });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error(`[HTTP ${res.status}] GET ${url} failed: ${json.error || res.statusText}`);
       }
       return { success: true, data: json.data };
@@ -765,6 +804,7 @@ class ApiService {
       const res = await fetch(url, { headers: this.getHeaders() });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error(`[HTTP ${res.status}] GET ${url} failed: ${json.error || res.statusText}`);
       }
       const list = Array.isArray(json.data) ? json.data : (Array.isArray(json) ? json : []);
@@ -789,6 +829,7 @@ class ApiService {
       });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error(`[HTTP ${res.status}] POST ${url} failed: ${json.error || res.statusText}`);
       }
 
@@ -813,6 +854,7 @@ class ApiService {
       });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error(`[HTTP ${res.status}] PUT ${url} failed: ${json.error || res.statusText}`);
       }
 
@@ -835,6 +877,7 @@ class ApiService {
       });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error(`[HTTP ${res.status}] DELETE ${url} failed: ${json.error || res.statusText}`);
       }
 
@@ -883,6 +926,7 @@ class ApiService {
       const res = await fetch(url, { headers: this.getHeaders() });
       const json = await res.json();
       if (!res.ok) {
+        this.notifyIfUnauthorized(res);
         throw new Error(`[HTTP ${res.status}] GET ${url} failed: ${json.error || res.statusText}`);
       }
       const item = this.mapHotelPropertyToFrontend(json.data);

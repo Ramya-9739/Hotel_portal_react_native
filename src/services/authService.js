@@ -23,6 +23,46 @@ class AuthService {
     this.token = null;
     this.listeners = new Set();
     this.initFromStorage();
+    this.registerApiUnauthorizedHook();
+  }
+
+  registerApiUnauthorizedHook() {
+    try {
+      import('./apiService.js')
+        .then(({ apiService }) => {
+          if (apiService && typeof apiService.setUnauthorizedHandler === 'function') {
+            apiService.setUnauthorizedHandler(() => this.handleSessionExpired());
+          }
+          if (this.token && apiService && typeof apiService.setAuthToken === 'function') {
+            apiService.setAuthToken(this.token);
+          }
+        })
+        .catch(() => {});
+    } catch (e) {}
+  }
+
+  isTokenStructurallyValid(token) {
+    if (!token || typeof token !== 'string') return false;
+    const parts = token.split('.');
+    if (parts.length !== 3) return false;
+    try {
+      const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+      const decoded =
+        typeof atob === 'function'
+          ? atob(padded)
+          : Buffer.from(padded, 'base64').toString('utf8');
+      const payload = JSON.parse(decoded);
+      if (payload && typeof payload.exp === 'number') {
+        // Treat as expired 5 seconds early to prevent edge-of-expiry 401s
+        if (Date.now() >= payload.exp * 1000 - 5000) {
+          return false;
+        }
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   /**
@@ -34,19 +74,46 @@ class AuthService {
         const storedToken = window.localStorage.getItem(AUTH_TOKEN_KEY);
         const storedUser = window.localStorage.getItem(AUTH_USER_KEY);
         if (storedToken && storedUser) {
+          if (!this.isTokenStructurallyValid(storedToken)) {
+            console.warn('[AuthService] Clearing expired or non-JWT stored session token.');
+            window.localStorage.removeItem(AUTH_TOKEN_KEY);
+            window.localStorage.removeItem(AUTH_USER_KEY);
+            return;
+          }
           this.token = storedToken;
           this.currentUser = JSON.parse(storedUser);
           console.log('[AuthService] Restored admin session for:', this.currentUser.username);
-          try {
-            import('./apiService.js').then(({ apiService }) => {
-              apiService.setAuthToken(storedToken);
-            });
-          } catch (e) {}
         }
       } catch (e) {
         console.warn('[AuthService] Failed to read stored session:', e);
       }
     }
+  }
+
+  handleSessionExpired() {
+    if (!this.token && !this.currentUser) return;
+    console.warn('[AuthService] Session token rejected (HTTP 401); clearing session and prompting login.');
+    this.token = null;
+    this.currentUser = null;
+
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(AUTH_TOKEN_KEY);
+        window.localStorage.removeItem(AUTH_USER_KEY);
+      } catch (e) {}
+    }
+
+    try {
+      import('./apiService.js')
+        .then(({ apiService }) => {
+          if (apiService && typeof apiService.setAuthToken === 'function') {
+            apiService.setAuthToken(null);
+          }
+        })
+        .catch(() => {});
+    } catch (e) {}
+
+    this.notify();
   }
 
   /**
@@ -231,7 +298,7 @@ class AuthService {
    */
   async logout() {
     try {
-      if (this.token) {
+      if (this.token && this.isTokenStructurallyValid(this.token)) {
         await fetch(`${AUTH_API_URL}/logout`, {
           method: 'POST',
           headers: {
@@ -251,6 +318,13 @@ class AuthService {
         } catch (e) {}
       }
 
+      try {
+        const { apiService } = await import('./apiService.js');
+        if (apiService && typeof apiService.setAuthToken === 'function') {
+          apiService.setAuthToken(null);
+        }
+      } catch (e) {}
+
       this.notify();
       return { success: true };
     }
@@ -260,26 +334,42 @@ class AuthService {
    * Verifies existing token against backend
    */
   async checkSession() {
-    if (!this.token) return false;
+    if (!this.token || !this.isTokenStructurallyValid(this.token)) {
+      this.handleSessionExpired();
+      return false;
+    }
+
+    const adminId =
+      this.currentUser?.hotelAdminId ||
+      this.currentUser?._id ||
+      this.currentUser?.id;
+
+    if (!adminId) {
+      return this.isAuthenticated();
+    }
+
     try {
-      const response = await fetch(`${AUTH_API_URL}/me`, {
+      const response = await fetch(`${AUTH_API_URL}/${encodeURIComponent(adminId)}`, {
         headers: {
           'Authorization': `Bearer ${this.token}`,
         },
       });
       if (response.ok) {
         const json = await response.json();
-        if (json.status === 'success' && json.user) {
-          this.currentUser = json.user;
+        const freshUser = json?.data || json?.user;
+        if (freshUser && (json.success || json.status === 'success')) {
+          this.currentUser = freshUser;
           this.notify();
           return true;
         }
       }
-      // If invalid token, clear session
-      await this.logout();
-      return false;
+      if (response.status === 401 || response.status === 403) {
+        this.handleSessionExpired();
+        return false;
+      }
+      return this.isAuthenticated();
     } catch (e) {
-      // If network fails keep existing session alive
+      // If network fails keep existing valid JWT alive
       return this.isAuthenticated();
     }
   }

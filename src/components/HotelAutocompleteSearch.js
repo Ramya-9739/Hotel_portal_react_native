@@ -539,9 +539,7 @@ export default function HotelAutocompleteSearch({
                     const hotelAddress = hotel.address || hotel.hotelAddress || '';
                     const locationText = [hotelCity, hotelAddress].filter(Boolean).join(' • ') || 'Registered Property';
                     const thumbnailUri = hotel.imageLink || (hotel.images && hotel.images[0]) || '';
-                    const status = (hotel.status || 'approved').toLowerCase();
-                    const isApproved = status === 'approved';
-                    const isPending = status === 'pending';
+                    const isAvailable = hotel.availability !== 'Not Available';
 
                     return (
                       <TouchableOpacity
@@ -575,24 +573,16 @@ export default function HotelAutocompleteSearch({
                             <View
                               style={[
                                 styles.statusBadge,
-                                isApproved
-                                  ? styles.statusApproved
-                                  : isPending
-                                  ? styles.statusPending
-                                  : styles.statusRejected,
+                                isAvailable ? styles.statusApproved : styles.statusRejected,
                               ]}
                             >
                               <Text
                                 style={[
                                   styles.statusBadgeText,
-                                  isApproved
-                                    ? styles.statusApprovedText
-                                    : isPending
-                                    ? styles.statusPendingText
-                                    : styles.statusRejectedText,
+                                  isAvailable ? styles.statusApprovedText : styles.statusRejectedText,
                                 ]}
                               >
-                                {status.toUpperCase()}
+                                {isAvailable ? 'AVAILABLE' : 'UNAVAILABLE'}
                               </Text>
                             </View>
                           </View>

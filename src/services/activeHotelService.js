@@ -190,6 +190,7 @@ class ActiveHotelService {
         compRes.data.forEach((comp) => {
           const cat = comp.category || 'facilities';
           const mappedItem = {
+            ...comp,
             id: comp.id,
             _id: comp.id,
             title: comp.title,
@@ -198,8 +199,8 @@ class ActiveHotelService {
             desc: comp.subtitle || comp.shortDescription || '',
             category: comp.category,
             tag: (comp.category || 'FACILITY').toUpperCase(),
-            location: comp.location || '',
-            address: comp.location || '',
+            location: comp.location || comp.address || '',
+            address: comp.address || comp.location || '',
             distance: comp.hotelDistance || comp.distance || '',
             hotelDistance: comp.hotelDistance || comp.distance || '',
             rating: comp.customerRatings !== undefined && comp.customerRatings !== null ? comp.customerRatings : (comp.rating !== undefined && comp.rating !== null ? comp.rating : null),
@@ -337,7 +338,7 @@ class ActiveHotelService {
     return this.activeHotel;
   }
 
-  setActiveHotel(hotel, allowNonApproved = false) {
+  setActiveHotel(hotel, _allowNonApproved = true) {
     if (!hotel) {
       this.activeHotel = null;
       if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -345,11 +346,6 @@ class ActiveHotelService {
       }
       this.notify();
       return null;
-    }
-    // Only approved hotels can be activated for the public guest portal unless explicitly allowed for admin context
-    if (!allowNonApproved && hotel.status && hotel.status !== 'approved') {
-      console.log(`[ActiveHotelService] Hotel status is "${hotel.status}", not activating for public guests.`);
-      return hotel;
     }
     this.activeHotel = hotel;
     if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
@@ -471,8 +467,8 @@ class ActiveHotelService {
       customCategories: Array.isArray(hotelData.customCategories)
         ? hotelData.customCategories
         : (this.activeHotel?.customCategories || []),
-      status: hotelData.status || 'pending',
-      rejectionReason: hotelData.rejectionReason || '',
+      status: hotelData.status || 'approved',
+      rejectionReason: '',
     };
 
     // Persist to custom hotels list

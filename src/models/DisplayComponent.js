@@ -91,7 +91,9 @@ export class DisplayComponent {
     cuisine = '',
     takeaway = false,
     homeDelivery = false,
+    ...rest
   }) {
+    Object.assign(this, rest);
     this.id = id || `${componentType}-${title.toLowerCase().replace(/[^a-z0-9]/g, '-')}`;
     this.title = String(title);
     this.subtitle = String(subtitle || shortDescription || '');
@@ -102,7 +104,7 @@ export class DisplayComponent {
     this.description = this.shortDescription;
     this.componentType = parseInt(componentType, 10) || 1;
     this.componentTypeId = this.componentType;
-    this.customerRatings = parseFloat(customerRatings) || 0.0;
+    this.customerRatings = customerRatings !== undefined && customerRatings !== null && customerRatings !== '' ? (parseFloat(customerRatings) || null) : null;
     this.rating = this.customerRatings;
     this.priority = parseInt(priority, 10) || 0;
     this.externalUrl = String(externalUrl || '');
@@ -197,6 +199,7 @@ export class DisplayComponent {
   static fromJson(json) {
     if (!json) return null;
     return new DisplayComponent({
+      ...json,
       id: json.id || json._id,
       title: json.title,
       subtitle: json.subtitle || json.subTitle || json.shortDescription || json.description || '',

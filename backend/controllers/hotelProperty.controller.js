@@ -88,21 +88,10 @@ const findHotelById = async (id) => {
 };
 
 // GET /api/hotel-properties/public
-// Public Guest API: Strictly returns ONLY approved hotels directly from database query
+// Public Guest API: Preserves existing public hotel listing behavior
 const getPublic = async (req, res) => {
   try {
     const items = await HotelProperty.find({ status: "approved" }).sort({ createdAt: -1 });
-    sendSuccess(res, items);
-  } catch (err) {
-    sendError(res, err.message);
-  }
-};
-
-// GET /api/hotel-properties/pending
-// Super Admin only: Returns all pending hotel submissions
-const getPending = async (req, res) => {
-  try {
-    const items = await HotelProperty.find({ status: "pending" }).sort({ createdAt: -1 });
     sendSuccess(res, items);
   } catch (err) {
     sendError(res, err.message);
@@ -304,14 +293,14 @@ const create = async (req, res) => {
     const payload = { ...req.body };
 
     // Enforce ownership: Non-superadmin cannot forge another owner's ID
+    // Direct activation: Hotel Admins manage their own properties without manual approval queues
     if (!isSuperAdmin) {
       payload.hotelAdminId = caller.hotelAdminId;
-      payload.status = "pending"; // Always submitted as pending
-      payload.rejectionReason = "";
     } else {
       payload.hotelAdminId = payload.hotelAdminId || caller.hotelAdminId || "admin";
-      payload.status = payload.status || "approved";
     }
+    payload.status = "approved";
+    payload.rejectionReason = "";
 
     if (!payload.hotelPropertyId) {
       payload.hotelPropertyId = String(Date.now());
@@ -341,12 +330,11 @@ const update = async (req, res) => {
 
     const updateData = { ...req.body };
 
-    // Prevent non-superadmin from self-approving or changing owner
+    // Preserve ownership and prevent owner updates from reverting hotel to a pending queue
     if (!isSuperAdmin) {
       delete updateData.hotelAdminId;
-      // When hotel owner updates their hotel details, submit for re-approval as pending
-      updateData.status = "pending";
-      updateData.rejectionReason = "";
+      delete updateData.rejectionReason;
+      updateData.status = existing.status === "pending" ? "approved" : (existing.status || "approved");
     }
 
     const updated = await HotelProperty.findByIdAndUpdate(existing._id, updateData, {
@@ -379,43 +367,6 @@ const remove = async (req, res) => {
     sendSuccess(res, { deleted: true });
   } catch (err) {
     sendError(res, err.message);
-  }
-};
-
-// PATCH /api/hotel-properties/:id/approve
-// Super Admin only: Approves hotel submission so it becomes publicly visible to guests
-const approve = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const existing = await findHotelById(id);
-    if (!existing) return sendError(res, "Not found", 404);
-
-    existing.status = "approved";
-    existing.rejectionReason = "";
-    await existing.save();
-
-    sendSuccess(res, existing);
-  } catch (err) {
-    sendError(res, err.message, 400);
-  }
-};
-
-// PATCH /api/hotel-properties/:id/reject
-// Super Admin only: Rejects hotel submission with an explanation
-const reject = async (req, res) => {
-  try {
-    const { id } = req.params;
-    const { rejectionReason } = req.body;
-    const existing = await findHotelById(id);
-    if (!existing) return sendError(res, "Not found", 404);
-
-    existing.status = "rejected";
-    existing.rejectionReason = (rejectionReason && String(rejectionReason).trim()) || "Submission does not meet portal criteria";
-    await existing.save();
-
-    sendSuccess(res, existing);
-  } catch (err) {
-    sendError(res, err.message, 400);
   }
 };
 
@@ -944,7 +895,6 @@ const getPlacePhoto = async (req, res) => {
 
 module.exports = {
   getPublic,
-  getPending,
   getAll,
   search,
   discover,
@@ -954,6 +904,4 @@ module.exports = {
   create,
   update,
   remove,
-  approve,
-  reject,
 };

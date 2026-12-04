@@ -80,6 +80,9 @@ export default function App() {
     const unsubAuth = authService.subscribe((user, isAuth) => {
       setIsAdminLoggedIn(isAuth);
     });
+    if (authService.isAuthenticated()) {
+      authService.checkSession();
+    }
     return () => unsubAuth();
   }, []);
 

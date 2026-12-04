@@ -1,18 +1,21 @@
 // =============================================================================
 // src/screens/SuperAdminDashboardScreen.js
-// Enterprise Platform Super Admin Console
+// Enterprise Platform Super Admin Monitoring & Analytics Console
 //
 // Features:
-// 1. Professional Dark Luxury Theme (#101114, #1C1D21, #C5A46D)
-// 2. Enterprise Sidebar Navigation (Overview, Approvals, Properties, Admins, Logs, Security)
-// 3. Hotel Approval Requests Queue with real backend data & interactive Accept/Reject
-// 4. Complete Hotel Inspection Modal (GPS, Address, Owner, Price, Rating, 8-Image Gallery)
-// 5. Rejection Reason Modal (Custom explanation communicated to owner)
-// 6. Live Administrator & Owner Management (List, Create with role selection, Delete)
-// 7. Platform Audit Log & System Security Matrix (Real runtime events, zero fake data)
+// 1. Dark Luxury Theme (#101114 bg, #15161A sidebar, #1C1D21 cards, #C5A46D gold)
+// 2. Platform Overview: real DB KPIs, recently registered & updated properties
+// 3. Hotel Portfolio Monitoring: All Hotels vs Grouped by Owner, single-owner
+//    drilldown, search, availability/tier/state filters, Read-Only Inspection Modal
+// 4. Platform Analytics: Hotels by State, Cities, Registration & Monthly Growth,
+//    Portfolio Readiness, and Global Destination Distribution (100% real data)
+// 5. India-wide Hotel Map: Coordinate grid plot with State/City filters & fallback
+// 6. Platform Activity Monitoring: Real DB timestamps + live session events
+// 7. Global Tourist Destination Management (Super Admin CRUD + Status Toggle)
+// 8. Owners & Admins Directory + Read-Only Subscription (paidTill) & System Health
 // =============================================================================
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   StyleSheet,
   View,
@@ -34,13 +37,117 @@ import { authService } from '../services/authService';
 
 const SUPER_ADMIN_TABS = [
   { id: 'overview', label: 'Platform Overview', icon: 'layout-dashboard' },
-  { id: 'approvals', label: 'Hotel Approval Queue', icon: 'clock' },
-  { id: 'hotels', label: 'All Hotel Properties', icon: 'building-2' },
+  { id: 'hotels', label: 'Hotel Portfolios', icon: 'building-2' },
+  { id: 'analytics', label: 'Platform Analytics', icon: 'activity' },
+  { id: 'map', label: 'India Hotel Map', icon: 'compass' },
+  { id: 'activity', label: 'Platform Activity', icon: 'clock' },
   { id: 'destinations', label: 'Global Destinations', icon: 'map-pin' },
-  { id: 'admins', label: 'Admins & Owners', icon: 'users' },
-  { id: 'logs', label: 'Platform Audit Logs', icon: 'file-text' },
-  { id: 'security', label: 'Security & Health', icon: 'shield-check' },
+  { id: 'admins', label: 'Owners & Admins', icon: 'users' },
+  { id: 'system', label: 'System & Health', icon: 'shield-check' },
 ];
+
+const INDIA_BOUNDS = {
+  minLat: 6.5,
+  maxLat: 37.5,
+  minLng: 68.0,
+  maxLng: 97.5,
+};
+
+// Simplified India outer outline coordinates in normalized [0..100, 0..100] space matching INDIA_BOUNDS
+const INDIA_OUTLINE_PATH =
+  'M 28.5 3.8 L 35.0 5.5 L 38.2 12.2 L 34.8 18.8 L 39.5 22.8 L 43.2 27.5 L 52.0 30.8 L 62.0 32.5 L 68.8 31.8 L 73.5 34.5 L 82.0 33.8 L 89.2 29.8 L 96.5 32.2 L 94.0 41.5 L 88.2 44.5 L 86.2 51.0 L 82.0 47.0 L 79.0 41.0 L 71.5 40.5 L 69.8 49.0 L 65.8 54.0 L 60.0 60.5 L 54.0 65.5 L 44.2 72.5 L 41.5 78.8 L 40.5 88.0 L 37.8 94.5 L 34.0 95.8 L 29.8 89.0 L 25.5 76.5 L 22.2 66.0 L 18.5 55.8 L 12.0 50.8 L 6.0 47.5 L 9.5 42.5 L 14.5 44.0 L 16.5 37.0 L 14.0 30.0 L 20.5 24.5 L 24.8 17.0 L 24.5 9.0 Z';
+
+function formatDate(val) {
+  if (!val) return 'N/A';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return 'N/A';
+  return d.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+}
+
+function formatDateTime(val) {
+  if (!val) return 'N/A';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return 'N/A';
+  return d.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function getMonthKey(val) {
+  if (!val) return null;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return null;
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function formatMonthLabel(key) {
+  if (!key || !key.includes('-')) return key || 'Unknown';
+  const [y, m] = key.split('-');
+  const d = new Date(Number(y), Number(m) - 1, 1);
+  if (Number.isNaN(d.getTime())) return key;
+  return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+}
+
+function parseValidCoords(item) {
+  if (!item) return null;
+  const rawLat = item.latitude != null ? item.latitude : item.lat;
+  const rawLng = item.longitude != null ? item.longitude : item.lng;
+  const lat = rawLat != null && rawLat !== '' ? Number(rawLat) : NaN;
+  const lng = rawLng != null && rawLng !== '' ? Number(rawLng) : NaN;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat === 0 && lng === 0) return null;
+  const inIndia =
+    lat >= INDIA_BOUNDS.minLat &&
+    lat <= INDIA_BOUNDS.maxLat &&
+    lng >= INDIA_BOUNDS.minLng &&
+    lng <= INDIA_BOUNDS.maxLng;
+  return { lat, lng, inIndia };
+}
+
+function projectIndiaCoords(lat, lng) {
+  const xRaw = ((lng - INDIA_BOUNDS.minLng) / (INDIA_BOUNDS.maxLng - INDIA_BOUNDS.minLng)) * 100;
+  const yRaw = ((INDIA_BOUNDS.maxLat - lat) / (INDIA_BOUNDS.maxLat - INDIA_BOUNDS.minLat)) * 100;
+  return {
+    leftPct: Math.max(4, Math.min(96, xRaw)),
+    topPct: Math.max(4, Math.min(96, yRaw)),
+  };
+}
+
+function deriveHotelTier(hotel) {
+  const hasPrice = Boolean(hotel?.pricePerNight && String(hotel.pricePerNight).trim());
+  const hasRating = hotel?.rating != null && !Number.isNaN(Number(hotel.rating));
+  if (hasPrice && hasRating) return 'Rated & Priced';
+  if (hasRating) return 'Rated Only';
+  if (hasPrice) return 'Priced Only';
+  return 'Standard Listing';
+}
+
+function getPaidTillInfo(paidTill) {
+  if (!paidTill) {
+    return { label: 'Not Configured', tone: 'neutral', dateStr: 'Not set' };
+  }
+  const ms = Number(paidTill);
+  const d = !Number.isNaN(ms) && ms > 0 ? new Date(ms) : new Date(paidTill);
+  if (Number.isNaN(d.getTime())) {
+    return { label: 'Invalid Date', tone: 'neutral', dateStr: String(paidTill) };
+  }
+  const isFuture = d.getTime() >= Date.now();
+  return {
+    label: isFuture ? 'Active Coverage' : 'Expired',
+    tone: isFuture ? 'success' : 'danger',
+    dateStr: formatDate(d),
+  };
+}
 
 export default function SuperAdminDashboardScreen({
   onBackToGuestPortal,
@@ -53,20 +160,38 @@ export default function SuperAdminDashboardScreen({
   const isSidebarVisibleOnScreen = width >= 640;
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // Active navigation tab
   const [activeTab, setActiveTab] = useState('overview');
 
-  // Hotel datasets
+  // Core platform datasets
   const [hotels, setHotels] = useState([]);
-  const [filterTab, setFilterTab] = useState('pending'); // 'pending' | 'approved' | 'rejected' | 'all'
-  const [searchQuery, setSearchQuery] = useState('');
+  const [admins, setAdmins] = useState([]);
+  const [destinations, setDestinations] = useState([]);
+
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingAdmins, setIsLoadingAdmins] = useState(false);
+  const [isLoadingDestinations, setIsLoadingDestinations] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
 
+  // Hotel Portfolios Monitoring state (read-only)
+  const [portfolioViewMode, setPortfolioViewMode] = useState('list'); // 'list' | 'grouped'
+  const [selectedOwnerFilter, setSelectedOwnerFilter] = useState('all');
+  const [hotelAvailFilter, setHotelAvailFilter] = useState('all'); // 'all' | 'available' | 'unavailable'
+  const [hotelTierFilter, setHotelTierFilter] = useState('all'); // 'all' | 'rated' | 'priced' | 'gps'
+  const [hotelStateFilter, setHotelStateFilter] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [viewingHotel, setViewingHotel] = useState(null);
+
+  // India Map state
+  const [mapStateFilter, setMapStateFilter] = useState('all');
+  const [mapCityFilter, setMapCityFilter] = useState('all');
+  const [selectedMapHotelId, setSelectedMapHotelId] = useState(null);
+
+  // Platform Activity filter state
+  const [activityFilter, setActivityFilter] = useState('all'); // 'all' | 'hotel' | 'admin' | 'destination' | 'session'
+  const [sessionEvents, setSessionEvents] = useState([]);
+
   // Administrator Management state
-  const [admins, setAdmins] = useState([]);
-  const [isLoadingAdmins, setIsLoadingAdmins] = useState(false);
   const [adminSearchQuery, setAdminSearchQuery] = useState('');
   const [createAdminModalVisible, setCreateAdminModalVisible] = useState(false);
   const [newAdminForm, setNewAdminForm] = useState({
@@ -78,79 +203,13 @@ export default function SuperAdminDashboardScreen({
     role: 'clientadmin',
   });
 
-  // Audit Logs (Real runtime session events)
-  const [auditLogs, setAuditLogs] = useState([]);
-
-  // Modals state
-  const [viewingHotel, setViewingHotel] = useState(null);
-  const [rejectingHotel, setRejectingHotel] = useState(null);
-  const [rejectionReasonInput, setRejectionReasonInput] = useState('');
-  const [actionLoadingId, setActionLoadingId] = useState(null);
-
-  const currentUser = authService.getUser();
-
-  const showToast = (msg, type = 'info') => {
-    setToastMessage({ text: msg, type });
-    setTimeout(() => setToastMessage(null), 3800);
-  };
-
-  const logAuditEvent = (action, description, type = 'info') => {
-    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    setAuditLogs((prev) => [
-      { id: Date.now() + Math.random(), time: timeStr, action, description, type },
-      ...prev.slice(0, 49),
-    ]);
-  };
-
-  // Load hotels from backend
-  const loadHotels = async () => {
-    setIsLoading(true);
-    setErrorMessage(null);
-    try {
-      const res = await apiService.fetchHotels();
-      if (res.success && Array.isArray(res.data)) {
-        setHotels(res.data);
-      } else {
-        setErrorMessage(res.error || 'Unable to load hotel requests.');
-      }
-    } catch (err) {
-      setErrorMessage(err.message || 'Unable to load hotel requests.');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  // Load administrators from backend GET /api/hotel-admins
-  const loadAdmins = async () => {
-    setIsLoadingAdmins(true);
-    try {
-      const token = authService.getToken();
-      const res = await fetch('http://localhost:3000/api/hotel-admins', {
-        headers: {
-          'Authorization': 'Bearer ' + token,
-          'Accept': 'application/json',
-        },
-      });
-      const json = await res.json();
-      if (res.ok && json.success && Array.isArray(json.data)) {
-        setAdmins(json.data);
-      }
-    } catch (err) {
-      console.warn('[SuperAdmin] Failed to load administrators:', err);
-    } finally {
-      setIsLoadingAdmins(false);
-    }
-  };
-
   // Global Destinations State (Super Admin Controlled)
-  const [destinations, setDestinations] = useState([]);
-  const [isLoadingDestinations, setIsLoadingDestinations] = useState(false);
   const [destSearchQuery, setDestSearchQuery] = useState('');
   const [destFilterState, setDestFilterState] = useState('all');
   const [destFilterCategory, setDestFilterCategory] = useState('all');
-  const [destFilterStatus, setDestFilterStatus] = useState('all'); // 'all' | 'active' | 'inactive'
+  const [destFilterStatus, setDestFilterStatus] = useState('all');
   const [destinationModalVisible, setDestinationModalVisible] = useState(false);
-  const [destModalMode, setDestModalMode] = useState('create'); // 'create' | 'edit'
+  const [destModalMode, setDestModalMode] = useState('create');
   const [editingDestId, setEditingDestId] = useState(null);
   const [isSavingDest, setIsSavingDest] = useState(false);
   const [destForm, setDestForm] = useState({
@@ -168,6 +227,59 @@ export default function SuperAdminDashboardScreen({
     isActive: true,
   });
 
+  const currentUser = authService.getUser();
+
+  const showToast = (msg, type = 'info') => {
+    setToastMessage({ text: msg, type });
+    setTimeout(() => setToastMessage(null), 3800);
+  };
+
+  const logSessionEvent = (action, description, category = 'session') => {
+    const now = new Date();
+    setSessionEvents((prev) => [
+      {
+        id: `session-${Date.now()}-${Math.random()}`,
+        timestamp: now.toISOString(),
+        action,
+        description,
+        entityType: 'session',
+        category,
+      },
+      ...prev.slice(0, 49),
+    ]);
+  };
+
+  const loadHotels = async () => {
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      const res = await apiService.fetchHotels();
+      if (res.success && Array.isArray(res.data)) {
+        setHotels(res.data);
+      } else {
+        setErrorMessage(res.error || 'Unable to load hotel portfolio data.');
+      }
+    } catch (err) {
+      setErrorMessage(err.message || 'Unable to load hotel portfolio data.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const loadAdmins = async () => {
+    setIsLoadingAdmins(true);
+    try {
+      const res = await apiService.fetchAdmins();
+      if (res.success && Array.isArray(res.data)) {
+        setAdmins(res.data);
+      }
+    } catch (err) {
+      console.warn('[SuperAdmin] Failed to load administrators:', err);
+    } finally {
+      setIsLoadingAdmins(false);
+    }
+  };
+
   const loadDestinations = async () => {
     setIsLoadingDestinations(true);
     try {
@@ -182,6 +294,304 @@ export default function SuperAdminDashboardScreen({
     }
   };
 
+  const refreshAllPlatformData = async () => {
+    await Promise.all([loadHotels(), loadAdmins(), loadDestinations()]);
+    logSessionEvent('PLATFORM_SYNC', 'Synchronized hotels, owners, and global destinations from MongoDB', 'info');
+  };
+
+  useEffect(() => {
+    loadHotels();
+    loadAdmins();
+    loadDestinations();
+  }, []);
+
+  // Resolve owner profile cleanly from admins collection
+  const ownerLookup = useMemo(() => {
+    const map = {};
+    admins.forEach((a) => {
+      if (a.hotelAdminId) map[a.hotelAdminId] = a;
+      if (a.username) map[a.username] = a;
+      if (a._id) map[String(a._id)] = a;
+    });
+    return map;
+  }, [admins]);
+
+  const resolveOwnerMeta = (hotelAdminId) => {
+    const key = hotelAdminId || 'Unassigned';
+    const matched = ownerLookup[key];
+    return {
+      ownerId: key,
+      displayName: matched?.username || key,
+      email: matched?.adminEmail || '',
+      contact: matched?.adminContactNumber || '',
+      role: matched?.role || 'clientadmin',
+    };
+  };
+
+  // Core derived platform metrics (100% real data)
+  const platformMetrics = useMemo(() => {
+    const availableCount = hotels.filter((h) => h.availability !== 'Not Available').length;
+    const unavailableCount = hotels.length - availableCount;
+    const gpsHotels = hotels.filter((h) => Boolean(parseValidCoords(h)));
+    const ratedHotels = hotels.filter((h) => h.rating != null && !Number.isNaN(Number(h.rating)));
+    const pricedHotels = hotels.filter((h) => Boolean(h.pricePerNight && String(h.pricePerNight).trim()));
+
+    const uniqueStates = Array.from(
+      new Set(hotels.map((h) => h.state).filter((s) => s && s !== 'Unspecified'))
+    ).sort();
+    const uniqueCities = Array.from(
+      new Set(hotels.map((h) => h.city).filter((c) => c && c !== 'Local Area'))
+    ).sort();
+
+    // Owners count: clientadmin accounts + any distinct hotelAdminId owners across properties
+    const clientAdmins = admins.filter((a) => a.role !== 'superadmin');
+    const ownerHotelCounts = {};
+    hotels.forEach((h) => {
+      const oid = h.hotelAdminId || 'Unassigned';
+      ownerHotelCounts[oid] = (ownerHotelCounts[oid] || 0) + 1;
+    });
+    const multiPropertyOwners = Object.values(ownerHotelCounts).filter((cnt) => cnt >= 2).length;
+    const distinctOwnersWithHotels = Object.keys(ownerHotelCounts).length;
+
+    const activeDestinations = destinations.filter((d) => d.isActive !== false).length;
+    const destStates = Array.from(new Set(destinations.map((d) => d.state).filter(Boolean))).sort();
+
+    const recentlyRegistered = [...hotels]
+      .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+      .slice(0, 5);
+
+    const recentlyUpdated = [...hotels]
+      .sort(
+        (a, b) =>
+          new Date(b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.updatedAt || a.createdAt || 0).getTime()
+      )
+      .slice(0, 5);
+
+    return {
+      totalHotels: hotels.length,
+      availableCount,
+      unavailableCount,
+      gpsCount: gpsHotels.length,
+      missingGpsCount: hotels.length - gpsHotels.length,
+      ratedCount: ratedHotels.length,
+      pricedCount: pricedHotels.length,
+      uniqueStates,
+      uniqueCities,
+      clientAdminCount: clientAdmins.length,
+      distinctOwnersWithHotels,
+      multiPropertyOwners,
+      ownerHotelCounts,
+      activeDestinations,
+      totalDestinations: destinations.length,
+      destStates,
+      recentlyRegistered,
+      recentlyUpdated,
+    };
+  }, [hotels, admins, destinations]);
+
+  // Filtered hotels for Portfolio Monitoring
+  const filteredHotels = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return hotels.filter((h) => {
+      if (selectedOwnerFilter !== 'all' && (h.hotelAdminId || 'Unassigned') !== selectedOwnerFilter) {
+        return false;
+      }
+      if (hotelAvailFilter === 'available' && h.availability === 'Not Available') return false;
+      if (hotelAvailFilter === 'unavailable' && h.availability !== 'Not Available') return false;
+      if (hotelTierFilter === 'rated' && (h.rating == null || Number.isNaN(Number(h.rating)))) return false;
+      if (hotelTierFilter === 'priced' && (!h.pricePerNight || !String(h.pricePerNight).trim())) return false;
+      if (hotelTierFilter === 'gps' && !parseValidCoords(h)) return false;
+      if (hotelStateFilter !== 'all' && (h.state || 'Unspecified') !== hotelStateFilter) return false;
+
+      if (q) {
+        const ownerMeta = resolveOwnerMeta(h.hotelAdminId);
+        const haystack = [
+          h.name,
+          h.title,
+          h.hotelPropertyId,
+          h.city,
+          h.state,
+          h.address,
+          h.hotelAdminId,
+          ownerMeta.displayName,
+          ownerMeta.email,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [
+    hotels,
+    selectedOwnerFilter,
+    hotelAvailFilter,
+    hotelTierFilter,
+    hotelStateFilter,
+    searchQuery,
+    ownerLookup,
+  ]);
+
+  const groupedHotelPortfolios = useMemo(() => {
+    const groups = {};
+    filteredHotels.forEach((h) => {
+      const oid = h.hotelAdminId || 'Unassigned';
+      if (!groups[oid]) {
+        groups[oid] = {
+          ownerId: oid,
+          ownerMeta: resolveOwnerMeta(oid),
+          properties: [],
+        };
+      }
+      groups[oid].properties.push(h);
+    });
+    return Object.values(groups).sort((a, b) => b.properties.length - a.properties.length);
+  }, [filteredHotels, ownerLookup]);
+
+  // Analytics datasets (computed strictly from real DB records)
+  const analyticsData = useMemo(() => {
+    const countBy = (arr, extractor) => {
+      const counts = {};
+      arr.forEach((item) => {
+        const label = extractor(item) || 'Unspecified';
+        counts[label] = (counts[label] || 0) + 1;
+      });
+      return Object.entries(counts)
+        .map(([label, count]) => ({ label, count }))
+        .sort((a, b) => b.count - a.count);
+    };
+
+    const hotelsByState = countBy(hotels, (h) => h.state || 'Unspecified');
+    const hotelsByCity = countBy(hotels, (h) => h.city || 'Unspecified');
+    const hotelsByTier = countBy(hotels, (h) => deriveHotelTier(h));
+    const destsByState = countBy(destinations, (d) => d.state || 'Unspecified');
+    const destsByCategory = countBy(destinations, (d) => d.category || 'Uncategorized');
+
+    // Monthly growth timeline across Hotels, Owners/Admins, Destinations
+    const monthlyMap = {};
+    const addMonthBucket = (key, field) => {
+      if (!key) return;
+      if (!monthlyMap[key]) {
+        monthlyMap[key] = { key, label: formatMonthLabel(key), hotels: 0, admins: 0, destinations: 0 };
+      }
+      monthlyMap[key][field] += 1;
+    };
+
+    hotels.forEach((h) => addMonthBucket(getMonthKey(h.createdAt), 'hotels'));
+    admins.forEach((a) => addMonthBucket(getMonthKey(a.createdAt), 'admins'));
+    destinations.forEach((d) => addMonthBucket(getMonthKey(d.createdAt), 'destinations'));
+
+    const monthlyTrend = Object.values(monthlyMap)
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map((m) => ({ ...m, total: m.hotels + m.admins + m.destinations }));
+
+    return {
+      hotelsByState,
+      hotelsByCity,
+      hotelsByTier,
+      destsByState,
+      destsByCategory,
+      monthlyTrend,
+    };
+  }, [hotels, admins, destinations]);
+
+  // Unified real Platform Activity timeline
+  const unifiedActivityFeed = useMemo(() => {
+    const events = [];
+
+    hotels.forEach((h) => {
+      const name = h.name || h.title || 'Hotel Property';
+      const ownerMeta = resolveOwnerMeta(h.hotelAdminId);
+      const loc = [h.city, h.state].filter((v) => v && v !== 'Unspecified' && v !== 'Local Area').join(', ');
+
+      if (h.createdAt) {
+        events.push({
+          id: `h-create-${h.hotelPropertyId || h.id}`,
+          timestamp: h.createdAt,
+          entityType: 'hotel',
+          action: 'HOTEL REGISTERED',
+          tone: 'create',
+          title: `${name}`,
+          detail: `Owner: ${ownerMeta.displayName}${loc ? ` • ${loc}` : ''}`,
+          hotelRef: h,
+        });
+      }
+      if (h.updatedAt && h.createdAt && Math.abs(new Date(h.updatedAt) - new Date(h.createdAt)) > 5000) {
+        events.push({
+          id: `h-update-${h.hotelPropertyId || h.id}-${h.updatedAt}`,
+          timestamp: h.updatedAt,
+          entityType: 'hotel',
+          action: 'HOTEL UPDATED',
+          tone: 'update',
+          title: `${name}`,
+          detail: `Operational availability: ${h.availability || 'Available'}${loc ? ` • ${loc}` : ''}`,
+          hotelRef: h,
+        });
+      }
+    });
+
+    admins.forEach((a) => {
+      if (a.createdAt) {
+        events.push({
+          id: `a-create-${a._id || a.hotelAdminId}`,
+          timestamp: a.createdAt,
+          entityType: 'admin',
+          action: a.role === 'superadmin' ? 'SUPER ADMIN ACCOUNT' : 'OWNER REGISTERED',
+          tone: 'admin',
+          title: a.username,
+          detail: `${a.adminEmail || a.hotelAdminId} • Role: ${a.role || 'clientadmin'}`,
+        });
+      }
+    });
+
+    destinations.forEach((d) => {
+      if (d.createdAt) {
+        events.push({
+          id: `d-create-${d.destinationId || d._id}`,
+          timestamp: d.createdAt,
+          entityType: 'destination',
+          action: 'DESTINATION ADDED',
+          tone: 'create',
+          title: d.name,
+          detail: `${d.city || ''}${d.state ? `, ${d.state}` : ''} • ${d.category || 'Curated'}`,
+        });
+      }
+      if (d.updatedAt && d.createdAt && Math.abs(new Date(d.updatedAt) - new Date(d.createdAt)) > 5000) {
+        events.push({
+          id: `d-update-${d.destinationId || d._id}-${d.updatedAt}`,
+          timestamp: d.updatedAt,
+          entityType: 'destination',
+          action: 'DESTINATION UPDATED',
+          tone: 'update',
+          title: d.name,
+          detail: `Status: ${d.isActive !== false ? 'Active' : 'Inactive'} • ${d.state || ''}`,
+        });
+      }
+    });
+
+    sessionEvents.forEach((se) => {
+      events.push({
+        id: se.id,
+        timestamp: se.timestamp,
+        entityType: 'session',
+        action: se.action,
+        tone: se.category || 'info',
+        title: se.description,
+        detail: 'Live Super Admin session action',
+      });
+    });
+
+    const sorted = events.sort(
+      (a, b) => new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime()
+    );
+
+    if (activityFilter === 'all') return sorted;
+    return sorted.filter((ev) => ev.entityType === activityFilter);
+  }, [hotels, admins, destinations, sessionEvents, activityFilter, ownerLookup]);
+
+  // Global Destinations Handlers (preserved 100%)
   const handleOpenCreateDestModal = () => {
     setDestModalMode('create');
     setEditingDestId(null);
@@ -235,8 +645,6 @@ export default function SuperAdminDashboardScreen({
       showToast('City is required', 'error');
       return;
     }
-
-    // Strict Base64 rejection
     if (destForm.imageLink && destForm.imageLink.startsWith('data:image/')) {
       showToast('Base64 images are not supported in MongoDB. Please use an image URL.', 'error');
       return;
@@ -263,7 +671,7 @@ export default function SuperAdminDashboardScreen({
         const res = await apiService.createDestination(payload);
         if (res.success) {
           showToast(`Destination "${payload.name}" created successfully!`, 'success');
-          logAuditEvent('CREATE_DESTINATION', `Added global destination "${payload.name}" in ${payload.city}, ${payload.state}`, 'create');
+          logSessionEvent('CREATE_DESTINATION', `Added global destination "${payload.name}" in ${payload.city}, ${payload.state}`, 'create');
           setDestinationModalVisible(false);
           loadDestinations();
         } else {
@@ -273,7 +681,7 @@ export default function SuperAdminDashboardScreen({
         const res = await apiService.updateDestination(editingDestId, payload);
         if (res.success) {
           showToast(`Destination "${payload.name}" updated successfully!`, 'success');
-          logAuditEvent('UPDATE_DESTINATION', `Updated global destination "${payload.name}"`, 'update');
+          logSessionEvent('UPDATE_DESTINATION', `Updated global destination "${payload.name}"`, 'update');
           setDestinationModalVisible(false);
           loadDestinations();
         } else {
@@ -294,7 +702,7 @@ export default function SuperAdminDashboardScreen({
       const res = await apiService.toggleDestinationStatus(id, newStatus);
       if (res.success) {
         showToast(`Destination "${dest.name}" is now ${newStatus ? 'ACTIVE' : 'INACTIVE'}`, 'success');
-        logAuditEvent('TOGGLE_DEST_STATUS', `Set "${dest.name}" status to ${newStatus ? 'ACTIVE' : 'INACTIVE'}`, newStatus ? 'approve' : 'reject');
+        logSessionEvent('TOGGLE_DEST_STATUS', `Set "${dest.name}" to ${newStatus ? 'ACTIVE' : 'INACTIVE'}`, newStatus ? 'create' : 'update');
         setDestinations((prev) =>
           prev.map((d) => ((d.destinationId === id || d._id === id) ? { ...d, isActive: newStatus } : d))
         );
@@ -317,7 +725,7 @@ export default function SuperAdminDashboardScreen({
       const res = await apiService.deleteDestination(id);
       if (res.success) {
         showToast(`Destination "${dest.name}" deleted from global directory`, 'info');
-        logAuditEvent('DELETE_DESTINATION', `Deleted global destination "${dest.name}"`, 'delete');
+        logSessionEvent('DELETE_DESTINATION', `Deleted global destination "${dest.name}"`, 'delete');
         setDestinations((prev) => prev.filter((d) => d.destinationId !== id && d._id !== id));
       } else {
         showToast(res.error || 'Failed to delete destination', 'error');
@@ -327,73 +735,7 @@ export default function SuperAdminDashboardScreen({
     }
   };
 
-  useEffect(() => {
-    loadHotels();
-    loadAdmins();
-    loadDestinations();
-  }, []);
-
-  // Handle hotel approval
-  const handleAccept = async (hotel) => {
-    const id = hotel.hotelPropertyId || hotel.id || hotel._id;
-    setActionLoadingId(id);
-    try {
-      const res = await apiService.approveHotel(id);
-      if (res.success) {
-        showToast('"' + (hotel.name || hotel.title) + '" has been APPROVED and is live for guests!', 'success');
-        logAuditEvent('APPROVE_HOTEL', 'Approved property "' + (hotel.name || hotel.title) + '" for public guest access', 'approve');
-        setHotels((prev) =>
-          prev.map((h) => {
-            const hId = h.hotelPropertyId || h.id || h._id;
-            return hId === id ? { ...h, status: 'approved', rejectionReason: '' } : h;
-          })
-        );
-        if (viewingHotel && (viewingHotel.hotelPropertyId === id || viewingHotel.id === id || viewingHotel._id === id)) {
-          setViewingHotel({ ...viewingHotel, status: 'approved', rejectionReason: '' });
-        }
-      }
-    } catch (err) {
-      showToast(err.message || 'Failed to approve hotel.', 'error');
-    } finally {
-      setActionLoadingId(null);
-    }
-  };
-
-  const handleOpenRejectModal = (hotel) => {
-    setRejectingHotel(hotel);
-    setRejectionReasonInput(hotel.rejectionReason || 'Incomplete hotel information or unverified location.');
-  };
-
-  // Handle hotel rejection
-  const handleConfirmReject = async () => {
-    if (!rejectingHotel) return;
-    const id = rejectingHotel.hotelPropertyId || rejectingHotel.id || rejectingHotel._id;
-    setActionLoadingId(id);
-    try {
-      const res = await apiService.rejectHotel(id, rejectionReasonInput.trim());
-      if (res.success) {
-        showToast('"' + (rejectingHotel.name || rejectingHotel.title) + '" has been REJECTED.', 'info');
-        logAuditEvent('REJECT_HOTEL', 'Rejected property "' + (rejectingHotel.name || rejectingHotel.title) + '". Reason: ' + rejectionReasonInput.trim(), 'reject');
-        setHotels((prev) =>
-          prev.map((h) => {
-            const hId = h.hotelPropertyId || h.id || h._id;
-            return hId === id ? { ...h, status: 'rejected', rejectionReason: rejectionReasonInput.trim() } : h;
-          })
-        );
-        if (viewingHotel && (viewingHotel.hotelPropertyId === id || viewingHotel.id === id || viewingHotel._id === id)) {
-          setViewingHotel({ ...viewingHotel, status: 'rejected', rejectionReason: rejectionReasonInput.trim() });
-        }
-        setRejectingHotel(null);
-        setRejectionReasonInput('');
-      }
-    } catch (err) {
-      showToast(err.message || 'Failed to reject hotel.', 'error');
-    } finally {
-      setActionLoadingId(null);
-    }
-  };
-
-  // Handle Administrator Creation via POST /api/hotel-admins/superadmin-create
+  // Administrator Creation & Deletion Handlers
   const handleCreateAdmin = async () => {
     const userTrim = newAdminForm.username.trim().toLowerCase();
     const passTrim = newAdminForm.password.trim();
@@ -408,15 +750,15 @@ export default function SuperAdminDashboardScreen({
       const res = await fetch('http://localhost:3000/api/hotel-admins/superadmin-create', {
         method: 'POST',
         headers: {
-          'Authorization': 'Bearer ' + token,
+          Authorization: 'Bearer ' + token,
           'Content-Type': 'application/json',
-          'Accept': 'application/json',
+          Accept: 'application/json',
         },
         body: JSON.stringify({
           hotelAdminId: 'admin_' + Date.now(),
           username: userTrim,
           password: passTrim,
-          adminEmail: newAdminForm.email.trim() || (userTrim + '@hotelportal.com'),
+          adminEmail: newAdminForm.email.trim() || `${userTrim}@hotelportal.com`,
           adminContactNumber: newAdminForm.contactNumber.trim() || '+91 98765 43210',
           adminAddress: newAdminForm.address.trim() || 'Property Office',
           role: newAdminForm.role,
@@ -425,8 +767,8 @@ export default function SuperAdminDashboardScreen({
 
       const json = await res.json();
       if (res.ok && json.success) {
-        showToast('Created new administrator "' + userTrim + '" (' + newAdminForm.role + ')!', 'success');
-        logAuditEvent('CREATE_ADMIN', 'Created administrator account "' + userTrim + '" with role "' + newAdminForm.role + '"', 'create');
+        showToast(`Created account "${userTrim}" (${newAdminForm.role})`, 'success');
+        logSessionEvent('CREATE_ADMIN', `Created administrator account "${userTrim}" (${newAdminForm.role})`, 'create');
         setCreateAdminModalVisible(false);
         setNewAdminForm({
           username: '',
@@ -445,7 +787,6 @@ export default function SuperAdminDashboardScreen({
     }
   };
 
-  // Handle Administrator Deletion via DELETE /api/hotel-admins/:id
   const handleDeleteAdmin = async (adminItem) => {
     const curUser = authService.getUser();
     if (adminItem.username === curUser?.username || adminItem._id === curUser?.id) {
@@ -458,15 +799,15 @@ export default function SuperAdminDashboardScreen({
       const res = await fetch('http://localhost:3000/api/hotel-admins/' + (adminItem._id || adminItem.id), {
         method: 'DELETE',
         headers: {
-          'Authorization': 'Bearer ' + token,
-          'Accept': 'application/json',
+          Authorization: 'Bearer ' + token,
+          Accept: 'application/json',
         },
       });
 
       const json = await res.json();
       if (res.ok && json.success) {
-        showToast('Deleted administrator account "' + adminItem.username + '".', 'info');
-        logAuditEvent('DELETE_ADMIN', 'Deleted administrator account "' + adminItem.username + '"', 'delete');
+        showToast(`Deleted administrator account "${adminItem.username}".`, 'info');
+        logSessionEvent('DELETE_ADMIN', `Deleted administrator account "${adminItem.username}"`, 'delete');
         setAdmins((prev) => prev.filter((a) => a._id !== adminItem._id && a.id !== adminItem.id));
       } else {
         showToast(json.error || json.message || 'Failed to delete administrator.', 'error');
@@ -476,547 +817,57 @@ export default function SuperAdminDashboardScreen({
     }
   };
 
-  // Filtered dataset for approvals and directory
-  const filteredHotels = hotels.filter((h) => {
-    const status = (h.status || 'pending').toLowerCase();
-    if (filterTab !== 'all' && status !== filterTab) return false;
-    if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      const name = (h.name || h.title || '').toLowerCase();
-      const city = (h.city || h.location || '').toLowerCase();
-      const owner = (h.hotelAdminId || '').toLowerCase();
-      const address = (h.address || '').toLowerCase();
-      return name.includes(q) || city.includes(q) || owner.includes(q) || address.includes(q);
-    }
-    return true;
-  });
+  const openOwnerPortfolio = (ownerId) => {
+    setSelectedOwnerFilter(ownerId);
+    setPortfolioViewMode('list');
+    setActiveTab('hotels');
+  };
 
-  const pendingCount = hotels.filter((h) => (h.status || 'pending').toLowerCase() === 'pending').length;
-  const approvedCount = hotels.filter((h) => (h.status || 'pending').toLowerCase() === 'approved').length;
-  const rejectedCount = hotels.filter((h) => (h.status || 'pending').toLowerCase() === 'rejected').length;
-
-  const filteredAdmins = admins.filter((a) => {
-    if (!adminSearchQuery.trim()) return true;
-    const q = adminSearchQuery.trim().toLowerCase();
-    const uname = (a.username || '').toLowerCase();
-    const email = (a.adminEmail || '').toLowerCase();
-    const role = (a.role || '').toLowerCase();
-    return uname.includes(q) || email.includes(q) || role.includes(q);
-  });
-
-  // Filtered dataset for Global Destinations
-  const filteredDestinations = destinations.filter((d) => {
-    if (destFilterStatus === 'active' && !d.isActive) return false;
-    if (destFilterStatus === 'inactive' && d.isActive) return false;
-
-    if (destFilterState !== 'all' && (d.state || '').toLowerCase() !== destFilterState.toLowerCase()) {
-      return false;
-    }
-
-    if (destFilterCategory !== 'all' && (d.category || '').toLowerCase() !== destFilterCategory.toLowerCase()) {
-      return false;
-    }
-
-    if (destSearchQuery.trim()) {
-      const q = destSearchQuery.trim().toLowerCase();
-      const name = (d.name || '').toLowerCase();
-      const city = (d.city || '').toLowerCase();
-      const state = (d.state || '').toLowerCase();
-      const addr = (d.address || '').toLowerCase();
-      const desc = (d.description || '').toLowerCase();
-      return name.includes(q) || city.includes(q) || state.includes(q) || addr.includes(q) || desc.includes(q);
-    }
-
-    return true;
-  });
-
-  const activeDestCount = destinations.filter((d) => d.isActive).length;
-  const inactiveDestCount = destinations.filter((d) => !d.isActive).length;
-  const destStatesList = ['all', ...Array.from(new Set(destinations.map((d) => d.state).filter(Boolean))).sort()];
-  const destCategoriesList = [
-    'all',
-    'Heritage & Palaces',
-    'Monuments & Forts',
-    'Nature & Wildlife',
-    'Spiritual & Pilgrimage',
-    'Cultural & Arts',
-    'Museums & Galleries',
-    'Parks & Gardens',
-    'Beaches & Coastal',
-  ];
-
-  // ===========================================================================
-  // RENDER TAB: PLATFORM OVERVIEW
-  // ===========================================================================
-  const renderOverviewTab = () => (
-    <View style={styles.tabContentInner}>
-      {/* Executive Hero Banner */}
-      <View style={styles.overviewHeroCard}>
-        <View style={{ flex: 1 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 4, flexWrap: 'wrap' }}>
-            <Text style={styles.overviewHeroTitle}>PLATFORM EXECUTIVE OVERVIEW</Text>
-            <View style={styles.liveHealthBadge}>
-              <View style={styles.liveHealthDot} />
-              <Text style={styles.liveHealthText}>MongoDB hotelApiDb • Online</Text>
-            </View>
-          </View>
-          <Text style={styles.overviewHeroSubtitle}>
-            Central governance, hotel property approvals, administrator privileges, and system audit logs
-          </Text>
-        </View>
-
-        <View style={styles.heroActionBtns}>
-          <TouchableOpacity
-            style={styles.heroPrimaryBtn}
-            onPress={() => {
-              setActiveTab('approvals');
-              setFilterTab('pending');
-            }}
-            activeOpacity={0.85}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <LucideIcon name="clock" size={15} color="#101114" />
-              <Text style={styles.heroPrimaryBtnText}>Review Pending ({pendingCount})</Text>
-            </View>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.heroSecondaryBtn}
-            onPress={() => {
-              setActiveTab('admins');
-              setCreateAdminModalVisible(true);
-            }}
-            activeOpacity={0.85}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <LucideIcon name="user-plus" size={15} color="#F2EFE8" />
-              <Text style={styles.heroSecondaryBtnText}>Add Administrator</Text>
-            </View>
-          </TouchableOpacity>
-        </View>
+  // Shared Reusable Sub-Views
+  const renderSectionHeader = (title, subtitle, rightNode = null) => (
+    <View style={styles.sectionHeader}>
+      <View style={{ flex: 1, minWidth: 220 }}>
+        <Text style={styles.pageTitle}>{title}</Text>
+        <Text style={styles.pageSubtitle}>{subtitle}</Text>
       </View>
-
-      {/* Metric Cards Grid */}
-      <View style={styles.metricsGrid}>
-        <TouchableOpacity
-          style={[styles.metricCard, { borderLeftColor: '#D49A3D' }]}
-          onPress={() => {
-            setActiveTab('approvals');
-            setFilterTab('pending');
-          }}
-          activeOpacity={0.8}
-        >
-          <View style={styles.metricCardHeader}>
-            <Text style={styles.metricCardLabel}>PENDING APPROVALS</Text>
-            <LucideIcon name="clock" size={18} color="#D49A3D" />
-          </View>
-          <Text style={[styles.metricCardValue, { color: '#D49A3D' }]}>{pendingCount}</Text>
-          <Text style={styles.metricCardSub}>Awaiting Super Admin decision</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.metricCard, { borderLeftColor: '#4E9F76' }]}
-          onPress={() => {
-            setActiveTab('hotels');
-            setFilterTab('approved');
-          }}
-          activeOpacity={0.8}
-        >
-          <View style={styles.metricCardHeader}>
-            <Text style={styles.metricCardLabel}>APPROVED PROPERTIES</Text>
-            <LucideIcon name="check-circle" size={18} color="#4E9F76" />
-          </View>
-          <Text style={[styles.metricCardValue, { color: '#4E9F76' }]}>{approvedCount}</Text>
-          <Text style={styles.metricCardSub}>Live on public guest portal</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.metricCard, { borderLeftColor: '#D9534F' }]}
-          onPress={() => {
-            setActiveTab('hotels');
-            setFilterTab('rejected');
-          }}
-          activeOpacity={0.8}
-        >
-          <View style={styles.metricCardHeader}>
-            <Text style={styles.metricCardLabel}>REJECTED PROPERTIES</Text>
-            <LucideIcon name="x-circle" size={18} color="#D9534F" />
-          </View>
-          <Text style={[styles.metricCardValue, { color: '#D9534F' }]}>{rejectedCount}</Text>
-          <Text style={styles.metricCardSub}>Blocked with owner explanation</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.metricCard, { borderLeftColor: '#C5A46D' }]}
-          onPress={() => setActiveTab('admins')}
-          activeOpacity={0.8}
-        >
-          <View style={styles.metricCardHeader}>
-            <Text style={styles.metricCardLabel}>TOTAL ADMINISTRATORS</Text>
-            <LucideIcon name="users" size={18} color="#C5A46D" />
-          </View>
-          <Text style={[styles.metricCardValue, { color: '#C5A46D' }]}>{admins.length}</Text>
-          <Text style={styles.metricCardSub}>
-            {admins.filter((a) => a.role === 'superadmin').length} Super • {admins.filter((a) => a.role === 'clientadmin').length} Owners
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.metricCard, { borderLeftColor: '#C5A46D' }]}
-          onPress={() => setActiveTab('destinations')}
-          activeOpacity={0.8}
-        >
-          <View style={styles.metricCardHeader}>
-            <Text style={styles.metricCardLabel}>GLOBAL DESTINATIONS</Text>
-            <LucideIcon name="map-pin" size={18} color="#C5A46D" />
-          </View>
-          <Text style={[styles.metricCardValue, { color: '#C5A46D' }]}>{destinations.length}</Text>
-          <Text style={styles.metricCardSub}>
-            {activeDestCount} Active • {inactiveDestCount} Staged Across India
-          </Text>
-        </TouchableOpacity>
-      </View>
-
-      {/* System Security & Architecture Overview */}
-      <View style={styles.sectionCard}>
-        <View style={styles.sectionCardHeader}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <LucideIcon name="shield-check" size={18} color="#C5A46D" />
-            <Text style={styles.sectionCardTitle}>PLATFORM SECURITY & INTEGRITY STATUS</Text>
-          </View>
-          <Text style={styles.sectionCardSub}>Active security controls protecting multi-tenant operations</Text>
-        </View>
-
-        <View style={styles.securityGrid}>
-          <View style={styles.securityItem}>
-            <LucideIcon name="lock" size={18} color="#C5A46D" />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.securityTitle}>JWT Bearer Authentication</Text>
-              <Text style={styles.securityDesc}>All administrative routes strictly assert signed HMAC-SHA256 tokens.</Text>
-            </View>
-            <View style={styles.verifiedBadge}>
-              <Text style={styles.verifiedBadgeText}>ACTIVE</Text>
-            </View>
-          </View>
-
-          <View style={styles.securityItem}>
-            <LucideIcon name="shield" size={18} color="#C5A46D" />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.securityTitle}>Role-Based Access Control (RBAC)</Text>
-              <Text style={styles.securityDesc}>Super Admin endpoints require verified superadmin role. Regular admins return 403.</Text>
-            </View>
-            <View style={styles.verifiedBadge}>
-              <Text style={styles.verifiedBadgeText}>VERIFIED</Text>
-            </View>
-          </View>
-
-          <View style={styles.securityItem}>
-            <LucideIcon name="server" size={18} color="#C5A46D" />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.securityTitle}>Public Guest Isolation</Text>
-              <Text style={styles.securityDesc}>Guest website queries strictly return properties with status: "approved".</Text>
-            </View>
-            <View style={styles.verifiedBadge}>
-              <Text style={styles.verifiedBadgeText}>ENFORCED</Text>
-            </View>
-          </View>
-
-          <View style={styles.securityItem}>
-            <LucideIcon name="database" size={18} color="#C5A46D" />
-            <View style={{ flex: 1 }}>
-              <Text style={styles.securityTitle}>Database Multi-Tenancy</Text>
-              <Text style={styles.securityDesc}>Component queries enforce hotelPropertyId boundaries with zero fallback leakage.</Text>
-            </View>
-            <View style={styles.verifiedBadge}>
-              <Text style={styles.verifiedBadgeText}>ISOLATED</Text>
-            </View>
-          </View>
-        </View>
-      </View>
-
-      {/* Recent Activity Audit Feed */}
-      <View style={styles.sectionCard}>
-        <View style={styles.sectionCardHeader}>
-          <View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <LucideIcon name="file-text" size={18} color="#C5A46D" />
-              <Text style={styles.sectionCardTitle}>RECENT PLATFORM AUDIT EVENTS</Text>
-            </View>
-            <Text style={styles.sectionCardSub}>Real-time log of administrative actions taken during this session</Text>
-          </View>
-          <View style={styles.liveActivityPill}>
-            <View style={styles.livePulseDot} />
-            <Text style={styles.liveActivityText}>Live Feed</Text>
-          </View>
-        </View>
-
-        {auditLogs.length === 0 ? (
-          <View style={styles.emptyActivityBox}>
-            <Text style={{ fontSize: 24, marginBottom: 4 }}>⏱️</Text>
-            <Text style={styles.emptyActivityTitle}>No Audit Events Recorded in Current Session</Text>
-            <Text style={styles.emptyActivitySub}>
-              All administrative decisions (approvals, rejections, administrator creations) will be logged here live.
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.auditList}>
-            {auditLogs.map((log) => (
-              <View key={log.id} style={styles.auditItem}>
-                <Text style={styles.auditTimeText}>{log.time}</Text>
-                <View
-                  style={[
-                    styles.auditActionBadge,
-                    log.type === 'approve' && { backgroundColor: 'rgba(78, 159, 118, 0.15)', borderColor: '#4E9F76' },
-                    log.type === 'reject' && { backgroundColor: 'rgba(217, 83, 79, 0.15)', borderColor: '#D9534F' },
-                    log.type === 'create' && { backgroundColor: 'rgba(197, 164, 109, 0.15)', borderColor: '#C5A46D' },
-                    log.type === 'delete' && { backgroundColor: 'rgba(148, 163, 184, 0.15)', borderColor: '#A5A39D' },
-                  ]}
-                >
-                  <Text style={styles.auditActionText}>{log.action}</Text>
-                </View>
-                <Text style={styles.auditDescText}>{log.description}</Text>
-              </View>
-            ))}
-          </View>
-        )}
-      </View>
+      {rightNode}
     </View>
   );
 
-  // ===========================================================================
-  // RENDER TAB: HOTEL APPROVAL QUEUE
-  // ===========================================================================
-  const renderApprovalsTab = () => (
-    <View style={styles.tabContentInner}>
-      {/* Section Header */}
-      <View style={styles.sectionHeaderBar}>
-        <View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Text style={styles.sectionHeaderTitle}>HOTEL APPROVAL QUEUE</Text>
-            <View style={styles.badgePendingCount}>
-              <Text style={styles.badgePendingCountText}>{pendingCount} Pending Decisions</Text>
-            </View>
+  const renderDistributionCard = (title, subtitle, iconName, items, totalCount, barColor = '#C5A46D') => {
+    const safeTotal = totalCount > 0 ? totalCount : items.reduce((s, x) => s + x.count, 0) || 1;
+    const maxCount = Math.max(1, ...items.map((i) => i.count));
+    return (
+      <View style={[styles.analyticsCard, isDesktop && styles.analyticsCardHalf]}>
+        <View style={styles.analyticsCardHeader}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <LucideIcon name={iconName} size={16} color={barColor} />
+            <Text style={styles.analyticsCardTitle}>{title}</Text>
           </View>
-          <Text style={styles.sectionHeaderSubtitle}>
-            Inspect hotel specifications, verified GPS coordinates, photo galleries, and grant live guest portal status.
-          </Text>
+          <Text style={styles.analyticsCardSub}>{subtitle}</Text>
         </View>
 
-        <TouchableOpacity
-          style={styles.refreshBtn}
-          onPress={loadHotels}
-          activeOpacity={0.8}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <LucideIcon name="refresh-cw" size={13} color="#F2EFE8" />
-            <Text style={styles.refreshBtnText}>Refresh Queue</Text>
-          </View>
-        </TouchableOpacity>
-      </View>
-
-      {/* Filter Tabs & Search Controls */}
-      <View style={styles.controlsBar}>
-        <View style={styles.statusTabsRow}>
-          {[
-            { id: 'pending', label: 'Pending Review', count: pendingCount },
-            { id: 'all', label: 'All Submissions', count: hotels.length },
-            { id: 'approved', label: 'Approved', count: approvedCount },
-            { id: 'rejected', label: 'Rejected', count: rejectedCount },
-          ].map((tab) => (
-            <TouchableOpacity
-              key={tab.id}
-              style={[styles.statusTabBtn, filterTab === tab.id && styles.statusTabBtnActive]}
-              onPress={() => setFilterTab(tab.id)}
-              activeOpacity={0.8}
-            >
-              <Text
-                style={[
-                  styles.statusTabBtnText,
-                  filterTab === tab.id && styles.statusTabBtnTextActive,
-                ]}
-              >
-                {tab.label} ({tab.count})
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <View style={styles.searchWrap}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search by hotel name, owner ID, city, address..."
-            placeholderTextColor="#807E78"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            autoCapitalize="none"
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')} style={{ padding: 4 }}>
-              <LucideIcon name="x" size={13} color="#A5A39D" />
-            </TouchableOpacity>
-          )}
-        </View>
-      </View>
-
-      {/* Table Content */}
-      <View style={styles.tableCard}>
-        {isLoading ? (
-          <View style={styles.stateBox}>
-            <ActivityIndicator size="large" color="#C5A46D" />
-            <Text style={styles.stateText}>Loading hotel requests from backend database...</Text>
-          </View>
-        ) : errorMessage ? (
-          <View style={styles.stateBox}>
-            <LucideIcon name="alert-triangle" size={32} color="#D49A3D" style={{ marginBottom: 8 }} />
-            <Text style={[styles.stateText, { color: '#D9534F' }]}>{errorMessage}</Text>
-            <TouchableOpacity style={styles.retryBtn} onPress={loadHotels}>
-              <Text style={styles.retryBtnText}>Retry Fetching</Text>
-            </TouchableOpacity>
-          </View>
-        ) : filteredHotels.length === 0 ? (
-          <View style={styles.stateBox}>
-            <View style={{ marginBottom: 8 }}>
-              <LucideIcon name={filterTab === "pending" ? "clock" : "file-text"} size={32} color="#A5A39D" style={{ marginBottom: 8 }} />
-            </View>
-            <Text style={styles.emptyTitle}>
-              {filterTab === 'pending'
-                ? 'No Pending Hotel Requests'
-                : 'No hotels match the selected filter criteria.'}
-            </Text>
-            <Text style={styles.emptySubtitle}>
-              {filterTab === 'pending'
-                ? 'All registered hotels have been reviewed and approved or rejected.'
-                : 'Try adjusting your search query or switching tabs.'}
-            </Text>
+        {items.length === 0 ? (
+          <View style={styles.emptyMiniBox}>
+            <Text style={styles.emptyMiniText}>No records available yet.</Text>
           </View>
         ) : (
-          <View style={styles.tableWrapper}>
-            {/* Header Row */}
-            <View style={styles.tableHeaderRow}>
-              <Text style={[styles.thCell, { flex: 2 }]}>HOTEL PROPERTY</Text>
-              <Text style={[styles.thCell, { flex: 1.2 }]}>OWNER ID</Text>
-              <Text style={[styles.thCell, { flex: 1.4 }]}>LOCATION / CITY</Text>
-              <Text style={[styles.thCell, { flex: 1.1 }]}>STATUS</Text>
-              <Text style={[styles.thCell, { flex: 2, textAlign: 'right' }]}>DECISION ACTIONS</Text>
-            </View>
-
-            {/* Data Rows */}
-            {filteredHotels.map((item, index) => {
-              const id = item.hotelPropertyId || item.id || item._id;
-              const status = (item.status || 'pending').toLowerCase();
-              const isItemActionLoading = actionLoadingId === id;
-
+          <View style={{ gap: 10 }}>
+            {items.slice(0, 8).map((item) => {
+              const widthPct = Math.max(6, Math.round((item.count / maxCount) * 100));
+              const sharePct = Math.round((item.count / safeTotal) * 100);
               return (
-                <View
-                  key={id || index}
-                  style={[styles.tableRow, index % 2 === 1 && styles.tableRowAlt]}
-                >
-                  {/* Hotel Name + Thumbnail */}
-                  <View style={[styles.tdCell, { flex: 2, flexDirection: 'row', alignItems: 'center', gap: 10 }]}>
-                    {item.imageLink || (item.images && item.images[0]) ? (
-                      <Image
-                        source={{ uri: item.imageLink || item.images[0] }}
-                        style={styles.hotelThumb}
-                      />
-                    ) : (
-                      <View style={[styles.hotelThumb, styles.hotelThumbPlaceholder]}>
-                        <LucideIcon name="building-2" size={18} color="#A5A39D" />
-                      </View>
-                    )}
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.hotelNameText} numberOfLines={1}>
-                        {item.name || item.title || 'Untitled Hotel'}
-                      </Text>
-                      <Text style={styles.hotelSubText} numberOfLines={1}>
-                        {item.address || item.subtitle || 'No address provided'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Owner */}
-                  <View style={[styles.tdCell, { flex: 1.2 }]}>
-                    <View style={styles.ownerBadge}>
-                      <Text style={styles.ownerBadgeText} numberOfLines={1}>
-                        {item.hotelAdminId || 'admin'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Location */}
-                  <View style={[styles.tdCell, { flex: 1.4 }]}>
-                    <Text style={styles.locationText} numberOfLines={1}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <LucideIcon name="map-pin" size={13} color="#A5A39D" />
-                      <Text style={styles.locationText} numberOfLines={1}>{item.city || item.location || 'Local Area'}</Text>
-                    </View>
+                <View key={item.label} style={{ gap: 4 }}>
+                  <View style={styles.barLabelRow}>
+                    <Text style={styles.barItemLabel} numberOfLines={1}>
+                      {item.label}
+                    </Text>
+                    <Text style={styles.barItemValue}>
+                      {item.count} ({sharePct}%)
                     </Text>
                   </View>
-
-                  {/* Status Pill */}
-                  <View style={[styles.tdCell, { flex: 1.1 }]}>
-                    <View
-                      style={[
-                        styles.statusPill,
-                        status === 'approved' && styles.statusApproved,
-                        status === 'rejected' && styles.statusRejected,
-                        status === 'pending' && styles.statusPending,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          status === 'approved' && { color: '#4E9F76' },
-                          status === 'rejected' && { color: '#D9534F' },
-                          status === 'pending' && { color: '#D49A3D' },
-                        ]}
-                      >
-                        {status.toUpperCase()}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Actions */}
-                  <View style={[styles.tdCell, { flex: 2, flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }]}>
-                    <TouchableOpacity
-                      style={styles.actionBtnView}
-                      onPress={() => setViewingHotel(item)}
-                      activeOpacity={0.8}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <LucideIcon name="eye" size={13} color="#C5A46D" />
-                        <Text style={styles.actionBtnViewText}>View</Text>
-                      </View>
-                    </TouchableOpacity>
-
-                    {status !== 'approved' && (
-                      <TouchableOpacity
-                        style={[styles.actionBtnAccept, isItemActionLoading && { opacity: 0.6 }]}
-                        onPress={() => handleAccept(item)}
-                        disabled={isItemActionLoading}
-                        activeOpacity={0.8}
-                      >
-                        <Text style={styles.actionBtnAcceptText}>
-                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <LucideIcon name="check" size={13} color="#101114" />
-                          <Text style={styles.actionBtnAcceptText}>{isItemActionLoading ? '...' : 'Approve'}</Text>
-                        </View>
-                        </Text>
-                      </TouchableOpacity>
-                    )}
-
-                    {status !== 'rejected' && (
-                      <TouchableOpacity
-                        style={[styles.actionBtnReject, isItemActionLoading && { opacity: 0.6 }]}
-                        onPress={() => handleOpenRejectModal(item)}
-                        disabled={isItemActionLoading}
-                        activeOpacity={0.8}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <LucideIcon name="x" size={13} color="#D9534F" />
-                          <Text style={styles.actionBtnRejectText}>Reject</Text>
-                        </View>
-                      </TouchableOpacity>
-                    )}
+                  <View style={styles.barTrack}>
+                    <View style={[styles.barFill, { width: `${widthPct}%`, backgroundColor: barColor }]} />
                   </View>
                 </View>
               );
@@ -1024,613 +875,1401 @@ export default function SuperAdminDashboardScreen({
           </View>
         )}
       </View>
-    </View>
-  );
+    );
+  };
 
-  // ===========================================================================
-  // RENDER TAB: ALL HOTEL PROPERTIES DIRECTORY
-  // ===========================================================================
-  const renderHotelsTab = () => (
-    <View style={styles.tabContentInner}>
-      <View style={styles.sectionHeaderBar}>
-        <View>
-          <Text style={styles.sectionHeaderTitle}>ALL REGISTERED HOTEL PROPERTIES ({hotels.length})</Text>
-          <Text style={styles.sectionHeaderSubtitle}>
-            Directory of all hotel properties registered across all owner accounts in MongoDB
-          </Text>
-        </View>
-        <TouchableOpacity style={styles.refreshBtn} onPress={loadHotels} activeOpacity={0.8}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <LucideIcon name="refresh-cw" size={13} color="#F2EFE8" />
-            <Text style={styles.refreshBtnText}>Refresh Properties</Text>
-          </View>
-        </TouchableOpacity>
-      </View>
+  const renderHotelListCard = (hotel) => {
+    const id = hotel.hotelPropertyId || hotel.id || hotel._id;
+    const isAvail = hotel.availability !== 'Not Available';
+    const ownerMeta = resolveOwnerMeta(hotel.hotelAdminId);
+    const coords = parseValidCoords(hotel);
+    const thumb = hotel.imageLink || (Array.isArray(hotel.images) && hotel.images[0]) || null;
 
-      <View style={styles.controlsBar}>
-        <View style={styles.statusTabsRow}>
-          {[
-            { id: 'all', label: 'All (' + hotels.length + ')' },
-            { id: 'approved', label: 'Approved (' + approvedCount + ')' },
-            { id: 'pending', label: 'Pending (' + pendingCount + ')' },
-            { id: 'rejected', label: 'Rejected (' + rejectedCount + ')' },
-          ].map((tab) => (
-            <TouchableOpacity
-              key={tab.id}
-              style={[styles.statusTabBtn, filterTab === tab.id && styles.statusTabBtnActive]}
-              onPress={() => setFilterTab(tab.id)}
-              activeOpacity={0.8}
-            >
-              <Text
-                style={[
-                  styles.statusTabBtnText,
-                  filterTab === tab.id && styles.statusTabBtnTextActive,
-                ]}
-              >
-                {tab.label}
+    return (
+      <View key={id} style={styles.hotelCard}>
+        <View style={styles.hotelCardTopRow}>
+          {thumb ? (
+            <Image source={{ uri: thumb }} style={styles.hotelThumb} />
+          ) : (
+            <View style={[styles.hotelThumb, styles.thumbPlaceholder]}>
+              <LucideIcon name="hotel" size={24} color="#C5A46D" />
+            </View>
+          )}
+
+          <View style={{ flex: 1, minWidth: 200 }}>
+            <View style={styles.hotelTitleRow}>
+              <Text style={styles.hotelTitle} numberOfLines={1}>
+                {hotel.name || hotel.title}
               </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <View style={styles.searchWrap}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search hotels by name, location, or owner..."
-            placeholderTextColor="#807E78"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-          />
-        </View>
-      </View>
-
-      <View style={styles.hotelsGrid}>
-        {filteredHotels.length === 0 ? (
-          <View style={styles.stateBox}>
-            <LucideIcon name="building-2" size={32} color="#A5A39D" style={{ marginBottom: 8 }} />
-            <Text style={styles.emptyTitle}>No Hotels Match Current Filter</Text>
-            <Text style={styles.emptySubtitle}>Try adjusting your search query or reset filter to view all properties.</Text>
-          </View>
-        ) : (
-          filteredHotels.map((h) => {
-            const status = (h.status || 'pending').toLowerCase();
-            return (
-              <View key={h.id || h.hotelPropertyId} style={styles.hotelGridCard}>
-                <Image
-                  source={{
-                    uri:
-                      h.imageLink ||
-                      (h.images && h.images[0]) ||
-                      'https://images.unsplash.com/photo-1566073771259-6a8506099945?w=600&q=80',
-                  }}
-                  style={styles.hotelGridCardThumb}
-                />
-                <View style={styles.hotelGridCardBody}>
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <Text style={styles.hotelGridCardTitle} numberOfLines={1}>
-                      {h.name || h.title}
-                    </Text>
-                    <View
-                      style={[
-                        styles.statusPill,
-                        status === 'approved' && styles.statusApproved,
-                        status === 'rejected' && styles.statusRejected,
-                        status === 'pending' && styles.statusPending,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          status === 'approved' && { color: '#4E9F76' },
-                          status === 'rejected' && { color: '#D9534F' },
-                          status === 'pending' && { color: '#D49A3D' },
-                        ]}
-                      >
-                        {status.toUpperCase()}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 3 }}>
-                    <LucideIcon name="map-pin" size={12} color="#A5A39D" />
-                    <Text style={styles.hotelGridCardLocation}>{h.city || h.location || 'Local Area'}</Text>
-                    {h.rating ? (
-                      <>
-                        <Text style={{ color: '#2A2B31' }}>•</Text>
-                        <LucideIcon name="star" size={12} color="#C5A46D" />
-                        <Text style={styles.hotelGridCardLocation}>{h.rating}</Text>
-                      </>
-                    ) : null}
-                  </View>
-                  {h.pricePerNight ? (
-                    <Text style={styles.hotelGridCardPrice}>{h.pricePerNight}</Text>
-                  ) : null}
-                  <Text style={styles.hotelGridCardOwner}>Owner: {h.hotelAdminId || 'admin'}</Text>
-
-                  <View style={styles.hotelGridCardActions}>
-                    <TouchableOpacity
-                      style={styles.gridBtnView}
-                      onPress={() => setViewingHotel(h)}
-                      activeOpacity={0.8}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <LucideIcon name="eye" size={12} color="#C5A46D" />
-                        <Text style={styles.gridBtnViewText}>Details</Text>
-                      </View>
-                    </TouchableOpacity>
-
-                    {status !== 'approved' && (
-                      <TouchableOpacity
-                        style={styles.gridBtnAccept}
-                        onPress={() => handleAccept(h)}
-                        activeOpacity={0.8}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <LucideIcon name="check" size={12} color="#101114" />
-                          <Text style={styles.gridBtnAcceptText}>Approve</Text>
-                        </View>
-                      </TouchableOpacity>
-                    )}
-
-                    {status !== 'rejected' && (
-                      <TouchableOpacity
-                        style={styles.gridBtnReject}
-                        onPress={() => handleOpenRejectModal(h)}
-                        activeOpacity={0.8}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <LucideIcon name="x" size={12} color="#D9534F" />
-                          <Text style={styles.gridBtnRejectText}>Reject</Text>
-                        </View>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                </View>
+              <View style={[styles.badge, isAvail ? styles.badgeSuccess : styles.badgeDanger]}>
+                <Text style={[styles.badgeText, isAvail ? styles.badgeTextSuccess : styles.badgeTextDanger]}>
+                  {isAvail ? 'AVAILABLE' : 'UNAVAILABLE'}
+                </Text>
               </View>
-            );
-          })
-        )}
-      </View>
-    </View>
-  );
+              <View style={styles.badgeNeutral}>
+                <Text style={styles.badgeNeutralText}>{deriveHotelTier(hotel)}</Text>
+              </View>
+            </View>
 
-  // ===========================================================================
-  // RENDER TAB: GLOBAL TOURIST DESTINATIONS DIRECTORY (Super Admin Controlled)
-  // ===========================================================================
-  const renderDestinationsTab = () => (
-    <View style={styles.tabContentInner}>
-      {/* Header */}
-      <View style={styles.sectionHeaderBar}>
-        <View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Text style={styles.sectionHeaderTitle}>
-              GLOBAL TOURIST DESTINATIONS DIRECTORY ({destinations.length})
-            </Text>
-            <View style={styles.badgePendingCount}>
-              <Text style={styles.badgePendingCountText}>
-                {activeDestCount} Active • {inactiveDestCount} Inactive • {Math.max(0, destStatesList.length - 1)} Indian States
+            <View style={styles.metaChipRow}>
+              <View style={styles.metaChip}>
+                <LucideIcon name="map-pin" size={11} color="#A5A39D" />
+                <Text style={styles.metaChipText} numberOfLines={1}>
+                  {[hotel.city, hotel.state].filter((s) => s && s !== 'Unspecified' && s !== 'Local Area').join(', ') || hotel.address || 'Location unconfigured'}
+                </Text>
+              </View>
+              <View style={styles.metaChip}>
+                <LucideIcon name="user" size={11} color="#C5A46D" />
+                <Text style={[styles.metaChipText, { color: '#F2EFE8' }]}>
+                  Owner: {ownerMeta.displayName} ({ownerMeta.ownerId})
+                </Text>
+              </View>
+              {hotel.rating ? (
+                <View style={styles.metaChip}>
+                  <LucideIcon name="star" size={11} color="#C5A46D" />
+                  <Text style={styles.metaChipText}>{hotel.rating}</Text>
+                </View>
+              ) : null}
+              {hotel.pricePerNight ? (
+                <View style={styles.metaChip}>
+                  <LucideIcon name="tag" size={11} color="#C5A46D" />
+                  <Text style={styles.metaChipText}>{hotel.pricePerNight}</Text>
+                </View>
+              ) : null}
+            </View>
+
+            <View style={styles.hotelSubMetaRow}>
+              <Text style={styles.metaMuted}>
+                ID: {id} • GPS: {coords ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : 'Unset'}
+              </Text>
+              <Text style={styles.metaMuted}>
+                Updated: {formatDateTime(hotel.updatedAt || hotel.createdAt)}
               </Text>
             </View>
           </View>
-          <Text style={styles.sectionHeaderSubtitle}>
-            Centralized platform-wide tourist catalog across India controlled exclusively by Super Admin.
-          </Text>
         </View>
 
-        <View style={{ flexDirection: 'row', gap: 10 }}>
+        <View style={styles.hotelCardFooter}>
           <TouchableOpacity
-            style={styles.createAdminBtn}
-            onPress={handleOpenCreateDestModal}
-            activeOpacity={0.85}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <LucideIcon name="plus" size={14} color="#101114" />
-              <Text style={styles.createAdminBtnText}>Add Destination</Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.refreshBtn}
-            onPress={loadDestinations}
+            style={styles.ownerJumpLink}
+            onPress={() => openOwnerPortfolio(ownerMeta.ownerId)}
             activeOpacity={0.8}
           >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <LucideIcon name="refresh-cw" size={13} color="#F2EFE8" />
-              <Text style={styles.refreshBtnText}>Refresh</Text>
-            </View>
+            <LucideIcon name="layers" size={13} color="#A5A39D" />
+            <Text style={styles.ownerJumpLinkText}>
+              Owner Portfolio ({platformMetrics.ownerHotelCounts[ownerMeta.ownerId] || 1})
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.inspectBtn}
+            onPress={() => setViewingHotel(hotel)}
+            activeOpacity={0.85}
+          >
+            <LucideIcon name="eye" size={13} color="#C5A46D" />
+            <Text style={styles.inspectBtnText}>Inspect Read-Only</Text>
           </TouchableOpacity>
         </View>
       </View>
+    );
+  };
 
-      {/* Controls & Filter Bar */}
-      <View style={styles.controlsBar}>
-        {/* Status Tabs */}
-        <View style={styles.statusTabsRow}>
-          {[
-            { id: 'all', label: `All (${destinations.length})` },
-            { id: 'active', label: `Active (${activeDestCount})` },
-            { id: 'inactive', label: `Inactive (${inactiveDestCount})` },
-          ].map((tab) => (
+  // ===========================================================================
+  // TAB 1: PLATFORM OVERVIEW (Monitoring & Analytics Summary)
+  // ===========================================================================
+  const renderOverviewTab = () => {
+    const kpis = [
+      {
+        label: 'Total Registered Hotels',
+        value: platformMetrics.totalHotels,
+        sub: `${platformMetrics.availableCount} available • ${platformMetrics.gpsCount} GPS-mapped`,
+        icon: 'building-2',
+        accent: '#C5A46D',
+        targetTab: 'hotels',
+      },
+      {
+        label: 'Hotel Owners & Admins',
+        value: platformMetrics.clientAdminCount,
+        sub: `${platformMetrics.multiPropertyOwners} multi-hotel owners • ${admins.length} accounts`,
+        icon: 'users',
+        accent: '#4E9F76',
+        targetTab: 'admins',
+      },
+      {
+        label: 'Global Destinations',
+        value: platformMetrics.activeDestinations,
+        sub: `${platformMetrics.totalDestinations} total across ${platformMetrics.destStates.length} states`,
+        icon: 'map-pin',
+        accent: '#5B9BD5',
+        targetTab: 'destinations',
+      },
+      {
+        label: 'Geographic Coverage',
+        value: `${platformMetrics.uniqueStates.length} States`,
+        sub: `${platformMetrics.uniqueCities.length} cities covered platform-wide`,
+        icon: 'compass',
+        accent: '#D49A3D',
+        targetTab: 'map',
+      },
+    ];
+
+    return (
+      <View style={styles.tabContent}>
+        {renderSectionHeader(
+          'Platform Monitoring Overview',
+          'Executive platform oversight across hotel portfolios, owners, geographic distribution, and global destinations',
+          <View style={styles.headerActionGroup}>
             <TouchableOpacity
-              key={tab.id}
-              style={[styles.statusTabBtn, destFilterStatus === tab.id && styles.statusTabBtnActive]}
-              onPress={() => setDestFilterStatus(tab.id)}
-              activeOpacity={0.8}
+              style={styles.primaryGoldBtn}
+              onPress={() => setActiveTab('analytics')}
+              activeOpacity={0.85}
             >
-              <Text
-                style={[
-                  styles.statusTabBtnText,
-                  destFilterStatus === tab.id && styles.statusTabBtnTextActive,
-                ]}
-              >
-                {tab.label}
-              </Text>
+              <LucideIcon name="activity" size={13} color="#101114" />
+              <Text style={styles.primaryGoldBtnText}>Platform Analytics</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.refreshBtn} onPress={refreshAllPlatformData} activeOpacity={0.8}>
+              <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
+              <Text style={styles.refreshBtnText}>Refresh</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Responsive KPI Cards Grid */}
+        <View style={styles.kpiGrid}>
+          {kpis.map((kpi) => (
+            <TouchableOpacity
+              key={kpi.label}
+              style={[
+                styles.kpiCard,
+                isDesktop ? styles.kpiQuarter : isTablet ? styles.kpiHalf : styles.kpiFull,
+              ]}
+              onPress={() => setActiveTab(kpi.targetTab)}
+              activeOpacity={0.85}
+            >
+              <View style={styles.kpiTopRow}>
+                <View style={[styles.kpiIconBox, { borderColor: `${kpi.accent}44`, backgroundColor: `${kpi.accent}18` }]}>
+                  <LucideIcon name={kpi.icon} size={18} color={kpi.accent} />
+                </View>
+                <LucideIcon name="chevron-right" size={14} color="#73716B" />
+              </View>
+              <Text style={[styles.kpiValue, { color: kpi.accent }]}>{kpi.value}</Text>
+              <Text style={styles.kpiLabel}>{kpi.label}</Text>
+              <Text style={styles.kpiSub}>{kpi.sub}</Text>
             </TouchableOpacity>
           ))}
         </View>
 
-        {/* Search Input */}
-        <View style={styles.searchWrap}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search destinations by name, city, state, or address..."
-            placeholderTextColor="#807E78"
-            value={destSearchQuery}
-            onChangeText={setDestSearchQuery}
-          />
-          {destSearchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setDestSearchQuery('')} style={{ padding: 4 }}>
-              <LucideIcon name="x" size={13} color="#A5A39D" />
-            </TouchableOpacity>
-          )}
-        </View>
-      </View>
-
-      {/* State Filter Pills */}
-      <View style={{ marginBottom: 10 }}>
-        <Text style={{ color: '#807E78', fontSize: 10, fontWeight: '700', letterSpacing: 0.8, marginBottom: 5 }}>
-          FILTER BY INDIAN STATE:
-        </Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          {destStatesList.map((st) => (
-            <TouchableOpacity
-              key={st}
-              style={[
-                styles.statusTabBtn,
-                destFilterState.toLowerCase() === st.toLowerCase() && styles.statusTabBtnActive,
-                { paddingHorizontal: 10, paddingVertical: 5 },
-              ]}
-              onPress={() => setDestFilterState(st)}
-              activeOpacity={0.8}
-            >
-              <Text
-                style={[
-                  styles.statusTabBtnText,
-                  destFilterState.toLowerCase() === st.toLowerCase() && styles.statusTabBtnTextActive,
-                  { fontSize: 11 },
-                ]}
-              >
-                {st === 'all' ? 'All Indian States' : st}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      </View>
-
-      {/* Category Filter Pills */}
-      <View style={{ marginBottom: 14 }}>
-        <Text style={{ color: '#807E78', fontSize: 10, fontWeight: '700', letterSpacing: 0.8, marginBottom: 5 }}>
-          FILTER BY CATEGORY:
-        </Text>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          {destCategoriesList.map((cat) => (
-            <TouchableOpacity
-              key={cat}
-              style={[
-                styles.statusTabBtn,
-                destFilterCategory.toLowerCase() === cat.toLowerCase() && styles.statusTabBtnActive,
-                { paddingHorizontal: 10, paddingVertical: 5 },
-              ]}
-              onPress={() => setDestFilterCategory(cat)}
-              activeOpacity={0.8}
-            >
-              <Text
-                style={[
-                  styles.statusTabBtnText,
-                  destFilterCategory.toLowerCase() === cat.toLowerCase() && styles.statusTabBtnTextActive,
-                  { fontSize: 11 },
-                ]}
-              >
-                {cat === 'all' ? 'All Categories' : cat}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-      </View>
-
-      {/* Destinations Grid */}
-      <View style={styles.hotelsGrid}>
-        {isLoadingDestinations ? (
-          <View style={styles.stateBox}>
-            <ActivityIndicator size="large" color="#C5A46D" />
-            <Text style={styles.stateText}>Loading global tourist destinations...</Text>
-          </View>
-        ) : filteredDestinations.length === 0 ? (
-          <View style={styles.stateBox}>
-            <LucideIcon name="map-pin" size={32} color="#A5A39D" style={{ marginBottom: 8 }} />
-            <Text style={styles.emptyTitle}>No Destinations Match Current Filters</Text>
-            <Text style={styles.emptySubtitle}>
-              Try selecting &quot;All States&quot;, clearing search filters, or click &quot;Add Destination&quot; above to create a new one.
-            </Text>
-          </View>
-        ) : (
-          filteredDestinations.map((d) => {
-            const isLive = d.isActive !== false;
-            return (
-              <View key={d.destinationId || d._id} style={styles.hotelGridCard}>
-                <Image
-                  source={{
-                    uri:
-                      d.imageLink ||
-                      'https://images.unsplash.com/photo-1599661046289-e31897846e41?w=600&q=80',
-                  }}
-                  style={styles.hotelGridCardThumb}
-                />
-                <View style={styles.hotelGridCardBody}>
-                  {/* Title & Status */}
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                    <Text style={styles.hotelGridCardTitle} numberOfLines={1}>
-                      {d.name}
-                    </Text>
-                    <View
-                      style={[
-                        styles.statusPill,
-                        isLive ? styles.statusApproved : styles.statusRejected,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          isLive ? { color: '#4E9F76' } : { color: '#807E78' },
-                        ]}
-                      >
-                        {isLive ? 'ACTIVE' : 'INACTIVE'}
+        {/* Dual Panels: Recently Registered vs Recently Updated Hotels */}
+        <View style={styles.dualColumnGrid}>
+          <View style={[styles.panelCard, isDesktop && styles.panelHalf]}>
+            <View style={styles.panelHeaderRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <LucideIcon name="plus" size={15} color="#4E9F76" />
+                <Text style={styles.panelTitle}>Recently Created Hotels</Text>
+              </View>
+              <TouchableOpacity onPress={() => setActiveTab('hotels')}>
+                <Text style={styles.panelActionLink}>View All</Text>
+              </TouchableOpacity>
+            </View>
+            {platformMetrics.recentlyRegistered.length === 0 ? (
+              <Text style={styles.emptyMiniText}>No registered hotels found.</Text>
+            ) : (
+              platformMetrics.recentlyRegistered.map((h) => {
+                const ownerMeta = resolveOwnerMeta(h.hotelAdminId);
+                return (
+                  <TouchableOpacity
+                    key={`reg-${h.hotelPropertyId || h.id}`}
+                    style={styles.compactRowItem}
+                    onPress={() => setViewingHotel(h)}
+                    activeOpacity={0.8}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={styles.compactRowTitle} numberOfLines={1}>
+                        {h.name || h.title}
+                      </Text>
+                      <Text style={styles.compactRowSub} numberOfLines={1}>
+                        {h.city || 'Unassigned'} • Owner: {ownerMeta.displayName}
                       </Text>
                     </View>
+                    <View style={{ alignItems: 'flex-end' }}>
+                      <Text style={styles.compactRowDate}>{formatDate(h.createdAt)}</Text>
+                      <Text style={styles.compactRowTiny}>Created</Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })
+            )}
+          </View>
+
+          <View style={[styles.panelCard, isDesktop && styles.panelHalf]}>
+            <View style={styles.panelHeaderRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <LucideIcon name="clock" size={15} color="#C5A46D" />
+                <Text style={styles.panelTitle}>Recently Updated Properties</Text>
+              </View>
+              <TouchableOpacity onPress={() => setActiveTab('activity')}>
+                <Text style={styles.panelActionLink}>Activity Feed</Text>
+              </TouchableOpacity>
+            </View>
+            {platformMetrics.recentlyUpdated.length === 0 ? (
+              <Text style={styles.emptyMiniText}>No recent updates recorded.</Text>
+            ) : (
+              platformMetrics.recentlyUpdated.map((h) => (
+                <TouchableOpacity
+                  key={`upd-${h.hotelPropertyId || h.id}`}
+                  style={styles.compactRowItem}
+                  onPress={() => setViewingHotel(h)}
+                  activeOpacity={0.8}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={styles.compactRowTitle} numberOfLines={1}>
+                      {h.name || h.title}
+                    </Text>
+                    <Text style={styles.compactRowSub} numberOfLines={1}>
+                      {h.state || 'Unspecified'} • {h.availability || 'Available'}
+                    </Text>
                   </View>
-
-                  {/* Location & Category Badges */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginVertical: 3, flexWrap: 'wrap' }}>
-                    <LucideIcon name="map-pin" size={12} color="#C5A46D" />
-                    <Text style={styles.hotelGridCardLocation}>
-                      {d.city ? `${d.city}, ${d.state}` : d.state}
-                    </Text>
-                    <Text style={{ color: '#2A2B31' }}>•</Text>
-                    <Text style={[styles.hotelGridCardLocation, { color: '#C5A46D', fontWeight: '700' }]}>
-                      {d.category || 'Heritage'}
-                    </Text>
+                  <View style={{ alignItems: 'flex-end' }}>
+                    <Text style={styles.compactRowDate}>{formatDateTime(h.updatedAt || h.createdAt)}</Text>
+                    <Text style={styles.compactRowTiny}>Updated</Text>
                   </View>
+                </TouchableOpacity>
+              ))
+            )}
+          </View>
+        </View>
 
-                  {/* Timings & Entry */}
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 2 }}>
-                    <Text style={styles.hotelGridCardPrice}>{d.timings || 'Open Daily'}</Text>
-                    <Text style={{ color: '#807E78', fontSize: 10 }}>•</Text>
-                    <Text style={[styles.hotelGridCardPrice, { color: '#A5A39D' }]}>{d.entryFee || 'Verified'}</Text>
-                  </View>
-
-                  {/* Coordinates if present */}
-                  {d.latitude != null && d.longitude != null && (
-                    <Text style={styles.hotelGridCardOwner}>
-                      GPS: {Number(d.latitude).toFixed(4)}°N, {Number(d.longitude).toFixed(4)}°E
-                    </Text>
-                  )}
-
-                  {/* Description preview */}
-                  {Boolean(d.description) && (
-                    <Text style={{ color: '#807E78', fontSize: 11, marginVertical: 4, lineHeight: 15 }} numberOfLines={2}>
-                      {d.description}
-                    </Text>
-                  )}
-
-                  {/* Actions */}
-                  <View style={styles.hotelGridCardActions}>
+        {/* Bottom Summary Row: Multi-Property Owners + Recent Activity Snapshot */}
+        <View style={styles.dualColumnGrid}>
+          <View style={[styles.panelCard, isDesktop && styles.panelHalf]}>
+            <View style={styles.panelHeaderRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <LucideIcon name="layers" size={15} color="#C5A46D" />
+                <Text style={styles.panelTitle}>Top Hotel Owners by Portfolio</Text>
+              </View>
+              <TouchableOpacity
+                onPress={() => {
+                  setPortfolioViewMode('grouped');
+                  setActiveTab('hotels');
+                }}
+              >
+                <Text style={styles.panelActionLink}>Group View</Text>
+              </TouchableOpacity>
+            </View>
+            {Object.entries(platformMetrics.ownerHotelCounts).length === 0 ? (
+              <Text style={styles.emptyMiniText}>No owner portfolios found.</Text>
+            ) : (
+              Object.entries(platformMetrics.ownerHotelCounts)
+                .sort((a, b) => b[1] - a[1])
+                .slice(0, 5)
+                .map(([oid, cnt]) => {
+                  const meta = resolveOwnerMeta(oid);
+                  return (
                     <TouchableOpacity
-                      style={styles.gridBtnView}
-                      onPress={() => handleOpenEditDestModal(d)}
+                      key={oid}
+                      style={styles.compactRowItem}
+                      onPress={() => openOwnerPortfolio(oid)}
                       activeOpacity={0.8}
                     >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <LucideIcon name="edit" size={12} color="#C5A46D" />
-                        <Text style={styles.gridBtnViewText}>Edit</Text>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.compactRowTitle}>{meta.displayName}</Text>
+                        <Text style={styles.compactRowSub}>
+                          ID: {oid} {meta.email ? `• ${meta.email}` : ''}
+                        </Text>
                       </View>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                      style={isLive ? styles.gridBtnReject : styles.gridBtnAccept}
-                      onPress={() => handleToggleDestStatus(d)}
-                      activeOpacity={0.8}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <LucideIcon name={isLive ? 'x' : 'check'} size={12} color={isLive ? '#D9534F' : '#101114'} />
-                        <Text style={isLive ? styles.gridBtnRejectText : styles.gridBtnAcceptText}>
-                          {isLive ? 'Deactivate' : 'Activate'}
+                      <View style={styles.countBadgeGold}>
+                        <Text style={styles.countBadgeGoldText}>
+                          {cnt} {cnt === 1 ? 'Hotel' : 'Hotels'}
                         </Text>
                       </View>
                     </TouchableOpacity>
+                  );
+                })
+            )}
+          </View>
 
-                    <TouchableOpacity
-                      style={[styles.gridBtnReject, { backgroundColor: 'transparent', borderColor: '#8C2424', borderWidth: 1 }]}
-                      onPress={() => handleDeleteDestination(d)}
-                      activeOpacity={0.8}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                        <LucideIcon name="trash-2" size={12} color="#D9534F" />
-                        <Text style={styles.gridBtnRejectText}>Delete</Text>
+          <View style={[styles.panelCard, isDesktop && styles.panelHalf]}>
+            <View style={styles.panelHeaderRow}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <LucideIcon name="activity" size={15} color="#5B9BD5" />
+                <Text style={styles.panelTitle}>Recent Platform Activity</Text>
+              </View>
+              <TouchableOpacity onPress={() => setActiveTab('activity')}>
+                <Text style={styles.panelActionLink}>Open Timeline</Text>
+              </TouchableOpacity>
+            </View>
+            {unifiedActivityFeed.slice(0, 5).map((ev) => (
+              <View key={ev.id} style={styles.compactRowItem}>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.compactRowTitle} numberOfLines={1}>
+                    {ev.action} — {ev.title}
+                  </Text>
+                  <Text style={styles.compactRowSub} numberOfLines={1}>
+                    {ev.detail}
+                  </Text>
+                </View>
+                <Text style={styles.compactRowDate}>{formatDate(ev.timestamp)}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  // ===========================================================================
+  // TAB 2: HOTEL PORTFOLIO MONITORING (Read-Only Oversight)
+  // ===========================================================================
+  const renderHotelsTab = () => {
+    const activeOwnerMeta = selectedOwnerFilter !== 'all' ? resolveOwnerMeta(selectedOwnerFilter) : null;
+
+    return (
+      <View style={styles.tabContent}>
+        {renderSectionHeader(
+          `Hotel Portfolio Monitoring (${filteredHotels.length})`,
+          'Inspect registered hotels across all owners cleanly. Owners manage their own property content directly; Super Admin retains read-only monitoring oversight.',
+          <View style={styles.headerActionGroup}>
+            <TouchableOpacity
+              style={[styles.viewModeChip, portfolioViewMode === 'list' && styles.viewModeChipActive]}
+              onPress={() => setPortfolioViewMode('list')}
+            >
+              <LucideIcon name="building-2" size={13} color={portfolioViewMode === 'list' ? '#101114' : '#A5A39D'} />
+              <Text style={[styles.viewModeChipText, portfolioViewMode === 'list' && styles.viewModeChipTextActive]}>
+                All Properties
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.viewModeChip, portfolioViewMode === 'grouped' && styles.viewModeChipActive]}
+              onPress={() => setPortfolioViewMode('grouped')}
+            >
+              <LucideIcon name="users" size={13} color={portfolioViewMode === 'grouped' ? '#101114' : '#A5A39D'} />
+              <Text style={[styles.viewModeChipText, portfolioViewMode === 'grouped' && styles.viewModeChipTextActive]}>
+                Grouped by Owner
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Active Single-Owner Filter Banner */}
+        {activeOwnerMeta && (
+          <View style={styles.ownerFocusBanner}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+              <LucideIcon name="user" size={16} color="#C5A46D" />
+              <View>
+                <Text style={styles.ownerFocusTitle}>
+                  Focused Owner Portfolio: {activeOwnerMeta.displayName} ({activeOwnerMeta.ownerId})
+                </Text>
+                <Text style={styles.ownerFocusSub}>
+                  Showing {filteredHotels.length} {filteredHotels.length === 1 ? 'property' : 'properties'} owned by this account
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity
+              style={styles.clearFilterBtn}
+              onPress={() => setSelectedOwnerFilter('all')}
+            >
+              <LucideIcon name="x" size={13} color="#F2EFE8" />
+              <Text style={styles.clearFilterBtnText}>Show All Owners</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Search & Multi-Dimensional Filters */}
+        <View style={styles.controlsCard}>
+          <View style={styles.searchBarRow}>
+            <View style={styles.searchInputBox}>
+              <LucideIcon name="search" size={14} color="#807E78" />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search by hotel name, owner username/ID, city, state, or property ID..."
+                placeholderTextColor="#807E78"
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+              />
+              {searchQuery.length > 0 && (
+                <TouchableOpacity onPress={() => setSearchQuery('')}>
+                  <LucideIcon name="x" size={14} color="#A5A39D" />
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+
+          <View style={styles.filterGroupStack}>
+            <View style={styles.filterLine}>
+              <Text style={styles.filterGroupLabel}>AVAILABILITY:</Text>
+              {[
+                { id: 'all', label: 'All' },
+                { id: 'available', label: 'Available' },
+                { id: 'unavailable', label: 'Unavailable' },
+              ].map((f) => (
+                <TouchableOpacity
+                  key={f.id}
+                  style={[styles.filterChip, hotelAvailFilter === f.id && styles.filterChipActive]}
+                  onPress={() => setHotelAvailFilter(f.id)}
+                >
+                  <Text style={[styles.filterChipText, hotelAvailFilter === f.id && styles.filterChipTextActive]}>
+                    {f.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            <View style={styles.filterLine}>
+              <Text style={styles.filterGroupLabel}>CATEGORY / PROFILE:</Text>
+              {[
+                { id: 'all', label: 'All Listings' },
+                { id: 'rated', label: 'Rated' },
+                { id: 'priced', label: 'With Tariff' },
+                { id: 'gps', label: 'GPS Verified' },
+              ].map((f) => (
+                <TouchableOpacity
+                  key={f.id}
+                  style={[styles.filterChip, hotelTierFilter === f.id && styles.filterChipActive]}
+                  onPress={() => setHotelTierFilter(f.id)}
+                >
+                  <Text style={[styles.filterChipText, hotelTierFilter === f.id && styles.filterChipTextActive]}>
+                    {f.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {platformMetrics.uniqueStates.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterLine}>
+                <Text style={styles.filterGroupLabel}>STATE:</Text>
+                <TouchableOpacity
+                  style={[styles.filterChip, hotelStateFilter === 'all' && styles.filterChipActive]}
+                  onPress={() => setHotelStateFilter('all')}
+                >
+                  <Text style={[styles.filterChipText, hotelStateFilter === 'all' && styles.filterChipTextActive]}>
+                    All States
+                  </Text>
+                </TouchableOpacity>
+                {platformMetrics.uniqueStates.map((st) => (
+                  <TouchableOpacity
+                    key={st}
+                    style={[styles.filterChip, hotelStateFilter === st && styles.filterChipActive]}
+                    onPress={() => setHotelStateFilter(st)}
+                  >
+                    <Text style={[styles.filterChipText, hotelStateFilter === st && styles.filterChipTextActive]}>
+                      {st}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+
+        {isLoading ? (
+          <View style={styles.loadingState}>
+            <ActivityIndicator size="large" color="#C5A46D" />
+            <Text style={styles.loadingText}>Loading hotel portfolio telemetry...</Text>
+          </View>
+        ) : filteredHotels.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <LucideIcon name="building-2" size={32} color="#807E78" />
+            <Text style={styles.emptyTitle}>No Matching Hotels</Text>
+            <Text style={styles.emptySub}>Try adjusting your owner, state, category, or search filters.</Text>
+          </View>
+        ) : portfolioViewMode === 'grouped' ? (
+          <View style={{ gap: 16 }}>
+            {groupedHotelPortfolios.map((grp) => (
+              <View key={grp.ownerId} style={styles.ownerGroupCard}>
+                <View style={styles.ownerGroupHeader}>
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <LucideIcon name="user" size={15} color="#C5A46D" />
+                      <Text style={styles.ownerGroupTitle}>{grp.ownerMeta.displayName}</Text>
+                      <View style={styles.countBadgeGold}>
+                        <Text style={styles.countBadgeGoldText}>
+                          {grp.properties.length} {grp.properties.length === 1 ? 'Property' : 'Properties'}
+                        </Text>
                       </View>
-                    </TouchableOpacity>
+                    </View>
+                    <Text style={styles.ownerGroupMeta}>
+                      Owner ID: {grp.ownerId} {grp.ownerMeta.email ? `• ${grp.ownerMeta.email}` : ''}
+                    </Text>
                   </View>
+                  <TouchableOpacity
+                    style={styles.inspectBtn}
+                    onPress={() => openOwnerPortfolio(grp.ownerId)}
+                  >
+                    <Text style={styles.inspectBtnText}>Focus Owner</Text>
+                  </TouchableOpacity>
+                </View>
+                <View style={{ gap: 10 }}>
+                  {grp.properties.map(renderHotelListCard)}
                 </View>
               </View>
-            );
-          })
+            ))}
+          </View>
+        ) : (
+          <View style={{ gap: 12 }}>
+            {filteredHotels.map(renderHotelListCard)}
+          </View>
         )}
       </View>
+    );
+  };
+
+  // ===========================================================================
+  // TAB 3: PLATFORM ANALYTICS (Charts & Distributions from Real MongoDB Data)
+  // ===========================================================================
+  const renderAnalyticsTab = () => {
+    const gpsPct =
+      platformMetrics.totalHotels > 0
+        ? Math.round((platformMetrics.gpsCount / platformMetrics.totalHotels) * 100)
+        : 0;
+    const availPct =
+      platformMetrics.totalHotels > 0
+        ? Math.round((platformMetrics.availableCount / platformMetrics.totalHotels) * 100)
+        : 0;
+    const avgHotelsPerOwner =
+      platformMetrics.distinctOwnersWithHotels > 0
+        ? (platformMetrics.totalHotels / platformMetrics.distinctOwnersWithHotels).toFixed(1)
+        : '0.0';
+    const destActivePct =
+      platformMetrics.totalDestinations > 0
+        ? Math.round((platformMetrics.activeDestinations / platformMetrics.totalDestinations) * 100)
+        : 0;
+
+    const maxMonthTotal = Math.max(1, ...analyticsData.monthlyTrend.map((m) => m.total));
+
+    return (
+      <View style={styles.tabContent}>
+        {renderSectionHeader(
+          'Platform Analytics',
+          'Live aggregation metrics across geographic spread, registration trends, property tiers, and curated destinations',
+          <TouchableOpacity style={styles.refreshBtn} onPress={refreshAllPlatformData}>
+            <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
+            <Text style={styles.refreshBtnText}>Recompute</Text>
+          </TouchableOpacity>
+        )}
+
+        {/* Ratios Strip */}
+        <View style={styles.kpiGrid}>
+          {[
+            { label: 'Operational Availability', value: `${availPct}%`, sub: `${platformMetrics.availableCount} of ${platformMetrics.totalHotels} open`, color: '#4E9F76' },
+            { label: 'GPS Coordinate Coverage', value: `${gpsPct}%`, sub: `${platformMetrics.gpsCount} verified locations`, color: '#C5A46D' },
+            { label: 'Avg Properties / Owner', value: avgHotelsPerOwner, sub: `Across ${platformMetrics.distinctOwnersWithHotels} active owners`, color: '#5B9BD5' },
+            { label: 'Destination Publish Rate', value: `${destActivePct}%`, sub: `${platformMetrics.activeDestinations} live destinations`, color: '#D49A3D' },
+          ].map((stat) => (
+            <View
+              key={stat.label}
+              style={[
+                styles.kpiCard,
+                isDesktop ? styles.kpiQuarter : isTablet ? styles.kpiHalf : styles.kpiFull,
+              ]}
+            >
+              <Text style={[styles.kpiValue, { color: stat.color }]}>{stat.value}</Text>
+              <Text style={styles.kpiLabel}>{stat.label}</Text>
+              <Text style={styles.kpiSub}>{stat.sub}</Text>
+            </View>
+          ))}
+        </View>
+
+        {/* Distribution Bars Row 1 */}
+        <View style={styles.dualColumnGrid}>
+          {renderDistributionCard(
+            'Hotels by State',
+            `${analyticsData.hotelsByState.length} states`,
+            'compass',
+            analyticsData.hotelsByState,
+            platformMetrics.totalHotels,
+            '#C5A46D'
+          )}
+          {renderDistributionCard(
+            'Hotels by City',
+            `${analyticsData.hotelsByCity.length} cities`,
+            'map-pin',
+            analyticsData.hotelsByCity,
+            platformMetrics.totalHotels,
+            '#4E9F76'
+          )}
+        </View>
+
+        {/* Monthly Growth & Registration Trends */}
+        <View style={styles.panelCard}>
+          <View style={styles.panelHeaderRow}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <LucideIcon name="activity" size={16} color="#C5A46D" />
+              <Text style={styles.panelTitle}>Monthly Platform Growth & Registrations</Text>
+            </View>
+            <View style={styles.legendRow}>
+              <View style={styles.legendItem}>
+                <View style={[styles.legendDot, { backgroundColor: '#C5A46D' }]} />
+                <Text style={styles.legendText}>Hotels</Text>
+              </View>
+              <View style={styles.legendItem}>
+                <View style={[styles.legendDot, { backgroundColor: '#4E9F76' }]} />
+                <Text style={styles.legendText}>Owners</Text>
+              </View>
+              <View style={styles.legendItem}>
+                <View style={[styles.legendDot, { backgroundColor: '#5B9BD5' }]} />
+                <Text style={styles.legendText}>Destinations</Text>
+              </View>
+            </View>
+          </View>
+
+          {analyticsData.monthlyTrend.length === 0 ? (
+            <Text style={styles.emptyMiniText}>No timestamped registration records available.</Text>
+          ) : (
+            <View style={{ gap: 12 }}>
+              {analyticsData.monthlyTrend.map((m) => (
+                <View key={m.key} style={{ gap: 5 }}>
+                  <View style={styles.barLabelRow}>
+                    <Text style={styles.barItemLabel}>{m.label}</Text>
+                    <Text style={styles.barItemValue}>
+                      {m.hotels} hotels • {m.admins} owners • {m.destinations} destinations ({m.total} total)
+                    </Text>
+                  </View>
+                  <View style={[styles.barTrack, { height: 12, flexDirection: 'row', overflow: 'hidden' }]}>
+                    {m.hotels > 0 && (
+                      <View
+                        style={{
+                          width: `${(m.hotels / maxMonthTotal) * 100}%`,
+                          height: '100%',
+                          backgroundColor: '#C5A46D',
+                        }}
+                      />
+                    )}
+                    {m.admins > 0 && (
+                      <View
+                        style={{
+                          width: `${(m.admins / maxMonthTotal) * 100}%`,
+                          height: '100%',
+                          backgroundColor: '#4E9F76',
+                        }}
+                      />
+                    )}
+                    {m.destinations > 0 && (
+                      <View
+                        style={{
+                          width: `${(m.destinations / maxMonthTotal) * 100}%`,
+                          height: '100%',
+                          backgroundColor: '#5B9BD5',
+                        }}
+                      />
+                    )}
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+
+        {/* Distribution Bars Row 2 */}
+        <View style={styles.dualColumnGrid}>
+          {renderDistributionCard(
+            'Hotel Category & Data Profile',
+            `${platformMetrics.totalHotels} properties`,
+            'tag',
+            analyticsData.hotelsByTier,
+            platformMetrics.totalHotels,
+            '#D49A3D'
+          )}
+          {renderDistributionCard(
+            'Global Destinations by Category',
+            `${platformMetrics.totalDestinations} destinations`,
+            'globe',
+            analyticsData.destsByCategory,
+            platformMetrics.totalDestinations,
+            '#5B9BD5'
+          )}
+        </View>
+      </View>
+    );
+  };
+
+  // ===========================================================================
+  // TAB 4: INDIA-WIDE HOTEL MAP (Real Coordinates Plot + Missing Coords Fallback)
+  // ===========================================================================
+  const renderMapTab = () => {
+    const availableStates = platformMetrics.uniqueStates;
+    const citiesInState = Array.from(
+      new Set(
+        hotels
+          .filter((h) => mapStateFilter === 'all' || h.state === mapStateFilter)
+          .map((h) => h.city)
+          .filter((c) => c && c !== 'Local Area')
+      )
+    ).sort();
+
+    const mapScopedHotels = hotels.filter((h) => {
+      if (mapStateFilter !== 'all' && (h.state || 'Unspecified') !== mapStateFilter) return false;
+      if (mapCityFilter !== 'all' && (h.city || 'Local Area') !== mapCityFilter) return false;
+      return true;
+    });
+
+    const mappedMarkers = [];
+    const unmappedHotels = [];
+
+    mapScopedHotels.forEach((h) => {
+      const coords = parseValidCoords(h);
+      if (coords && coords.inIndia) {
+        const pos = projectIndiaCoords(coords.lat, coords.lng);
+        mappedMarkers.push({ hotel: h, coords, pos });
+      } else {
+        unmappedHotels.push({ hotel: h, reason: coords ? 'Outside India bounding box' : 'Missing GPS coordinates' });
+      }
+    });
+
+    const selectedMarker =
+      mappedMarkers.find((m) => (m.hotel.hotelPropertyId || m.hotel.id) === selectedMapHotelId) ||
+      mappedMarkers[0] ||
+      null;
+
+    return (
+      <View style={styles.tabContent}>
+        {renderSectionHeader(
+          'India-Wide Hotel Geographic Map',
+          'Interactive coordinate plot of registered properties with valid GPS coordinates (6.5°N–37.5°N, 68°E–97.5°E)',
+          <View style={styles.headerActionGroup}>
+            {(mapStateFilter !== 'all' || mapCityFilter !== 'all') && (
+              <TouchableOpacity
+                style={styles.clearFilterBtn}
+                onPress={() => {
+                  setMapStateFilter('all');
+                  setMapCityFilter('all');
+                }}
+              >
+                <LucideIcon name="x" size={13} color="#F2EFE8" />
+                <Text style={styles.clearFilterBtnText}>Reset Map Filters</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
+        {/* Map Filters */}
+        <View style={styles.controlsCard}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterLine}>
+            <Text style={styles.filterGroupLabel}>STATE:</Text>
+            <TouchableOpacity
+              style={[styles.filterChip, mapStateFilter === 'all' && styles.filterChipActive]}
+              onPress={() => {
+                setMapStateFilter('all');
+                setMapCityFilter('all');
+              }}
+            >
+              <Text style={[styles.filterChipText, mapStateFilter === 'all' && styles.filterChipTextActive]}>
+                All India ({hotels.length})
+              </Text>
+            </TouchableOpacity>
+            {availableStates.map((st) => (
+              <TouchableOpacity
+                key={st}
+                style={[styles.filterChip, mapStateFilter === st && styles.filterChipActive]}
+                onPress={() => {
+                  setMapStateFilter(st);
+                  setMapCityFilter('all');
+                }}
+              >
+                <Text style={[styles.filterChipText, mapStateFilter === st && styles.filterChipTextActive]}>
+                  {st}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+
+          {citiesInState.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={[styles.filterLine, { marginTop: 8 }]}
+            >
+              <Text style={styles.filterGroupLabel}>CITY:</Text>
+              <TouchableOpacity
+                style={[styles.filterChip, mapCityFilter === 'all' && styles.filterChipActive]}
+                onPress={() => setMapCityFilter('all')}
+              >
+                <Text style={[styles.filterChipText, mapCityFilter === 'all' && styles.filterChipTextActive]}>
+                  All Cities
+                </Text>
+              </TouchableOpacity>
+              {citiesInState.map((ct) => (
+                <TouchableOpacity
+                  key={ct}
+                  style={[styles.filterChip, mapCityFilter === ct && styles.filterChipActive]}
+                  onPress={() => setMapCityFilter(ct)}
+                >
+                  <Text style={[styles.filterChipText, mapCityFilter === ct && styles.filterChipTextActive]}>
+                    {ct}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+          )}
+        </View>
+
+        {/* Map Canvas + Details Split */}
+        <View style={styles.dualColumnGrid}>
+          <View style={[styles.mapCanvasCard, isDesktop && { flex: 1.4 }]}>
+            <View style={styles.panelHeaderRow}>
+              <Text style={styles.panelTitle}>
+                Coordinate Plot ({mappedMarkers.length} Mapped)
+              </Text>
+              <Text style={styles.compactRowSub}>Tap any marker to inspect</Text>
+            </View>
+
+            <View style={styles.indiaMapViewport}>
+              {/* Graticule + Stylized India Border SVG on Web */}
+              {Platform.OS === 'web' && (
+                <View style={styles.svgBackdrop} pointerEvents="none">
+                  <svg viewBox="0 0 100 100" width="100%" height="100%" preserveAspectRatio="none">
+                    <line x1="25" y1="0" x2="25" y2="100" stroke="rgba(255,255,255,0.05)" strokeWidth="0.3" />
+                    <line x1="50" y1="0" x2="50" y2="100" stroke="rgba(255,255,255,0.06)" strokeWidth="0.3" />
+                    <line x1="75" y1="0" x2="75" y2="100" stroke="rgba(255,255,255,0.05)" strokeWidth="0.3" />
+                    <line x1="0" y1="25" x2="100" y2="25" stroke="rgba(255,255,255,0.05)" strokeWidth="0.3" />
+                    <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(255,255,255,0.06)" strokeWidth="0.3" />
+                    <line x1="0" y1="75" x2="100" y2="75" stroke="rgba(255,255,255,0.05)" strokeWidth="0.3" />
+                    <path
+                      d={INDIA_OUTLINE_PATH}
+                      fill="rgba(197, 164, 109, 0.08)"
+                      stroke="rgba(197, 164, 109, 0.35)"
+                      strokeWidth="0.6"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </View>
+              )}
+
+              {/* Compass & Coordinate Frame Labels */}
+              <Text style={[styles.mapCoordTag, { top: 8, left: 10 }]}>37.5°N (North)</Text>
+              <Text style={[styles.mapCoordTag, { bottom: 8, left: 10 }]}>6.5°N • 68°E</Text>
+              <Text style={[styles.mapCoordTag, { bottom: 8, right: 10 }]}>97.5°E (East)</Text>
+
+              {mappedMarkers.length === 0 ? (
+                <View style={styles.mapEmptyOverlay}>
+                  <LucideIcon name="compass" size={28} color="#807E78" />
+                  <Text style={styles.emptyMiniText}>No GPS-mapped hotels match the current filter.</Text>
+                </View>
+              ) : (
+                mappedMarkers.map(({ hotel, pos }) => {
+                  const hid = hotel.hotelPropertyId || hotel.id;
+                  const isSelected = (selectedMarker?.hotel?.hotelPropertyId || selectedMarker?.hotel?.id) === hid;
+                  const isAvail = hotel.availability !== 'Not Available';
+                  return (
+                    <TouchableOpacity
+                      key={hid}
+                      style={[
+                        styles.mapPinWrap,
+                        { left: `${pos.leftPct}%`, top: `${pos.topPct}%` },
+                        isSelected && { zIndex: 20 },
+                      ]}
+                      onPress={() => setSelectedMapHotelId(hid)}
+                      activeOpacity={0.85}
+                    >
+                      <View
+                        style={[
+                          styles.mapPinDot,
+                          isSelected
+                            ? styles.mapPinDotSelected
+                            : isAvail
+                              ? styles.mapPinDotAvail
+                              : styles.mapPinDotUnavail,
+                        ]}
+                      />
+                      <View style={[styles.mapPinLabelPill, isSelected && styles.mapPinLabelPillSelected]}>
+                        <Text style={styles.mapPinLabelText} numberOfLines={1}>
+                          {hotel.name || hotel.title}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </View>
+          </View>
+
+          {/* Right Column: Selected Pin Card + Unmapped Properties Fallback */}
+          <View style={[{ gap: 14 }, isDesktop && { flex: 1 }]}>
+            <View style={styles.panelCard}>
+              <Text style={styles.panelTitle}>Selected Map Property</Text>
+              {selectedMarker ? (
+                <View style={{ gap: 8, marginTop: 10 }}>
+                  <Text style={styles.selectedMapHotelName}>
+                    {selectedMarker.hotel.name || selectedMarker.hotel.title}
+                  </Text>
+                  <Text style={styles.compactRowSub}>
+                    {selectedMarker.hotel.address || `${selectedMarker.hotel.city}, ${selectedMarker.hotel.state}`}
+                  </Text>
+                  <View style={styles.metaChipRow}>
+                    <View style={styles.metaChip}>
+                      <LucideIcon name="map-pin" size={11} color="#C5A46D" />
+                      <Text style={styles.metaChipText}>
+                        {selectedMarker.coords.lat.toFixed(5)}, {selectedMarker.coords.lng.toFixed(5)}
+                      </Text>
+                    </View>
+                    <View style={styles.metaChip}>
+                      <LucideIcon name="user" size={11} color="#C5A46D" />
+                      <Text style={styles.metaChipText}>
+                        {resolveOwnerMeta(selectedMarker.hotel.hotelAdminId).displayName}
+                      </Text>
+                    </View>
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.primaryGoldBtn, { alignSelf: 'flex-start', marginTop: 6 }]}
+                    onPress={() => setViewingHotel(selectedMarker.hotel)}
+                  >
+                    <LucideIcon name="eye" size={13} color="#101114" />
+                    <Text style={styles.primaryGoldBtnText}>Inspect Full Details</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : (
+                <Text style={[styles.emptyMiniText, { marginTop: 8 }]}>
+                  Select a plotted marker to inspect coordinates and ownership.
+                </Text>
+              )}
+            </View>
+
+            <View style={styles.panelCard}>
+              <View style={styles.panelHeaderRow}>
+                <Text style={styles.panelTitle}>Properties Missing India GPS</Text>
+                <Text style={styles.countBadgeNeutral}>{unmappedHotels.length}</Text>
+              </View>
+              {unmappedHotels.length === 0 ? (
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <LucideIcon name="check-circle" size={14} color="#4E9F76" />
+                  <Text style={{ color: '#4E9F76', fontSize: 12 }}>
+                    All filtered properties have valid India coordinates.
+                  </Text>
+                </View>
+              ) : (
+                <View style={{ gap: 8 }}>
+                  {unmappedHotels.map(({ hotel, reason }) => (
+                    <TouchableOpacity
+                      key={hotel.hotelPropertyId || hotel.id}
+                      style={styles.compactRowItem}
+                      onPress={() => setViewingHotel(hotel)}
+                    >
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.compactRowTitle}>{hotel.name || hotel.title}</Text>
+                        <Text style={styles.compactRowSub}>{reason}</Text>
+                      </View>
+                      <LucideIcon name="eye" size={14} color="#C5A46D" />
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            </View>
+          </View>
+        </View>
+      </View>
+    );
+  };
+
+  // ===========================================================================
+  // TAB 5: PLATFORM ACTIVITY MONITORING (Real DB Timestamps + Session Actions)
+  // ===========================================================================
+  const renderActivityTab = () => (
+    <View style={styles.tabContent}>
+      {renderSectionHeader(
+        `Platform Activity Stream (${unifiedActivityFeed.length})`,
+        'Chronological platform activity built strictly from MongoDB creation/update timestamps and live Super Admin session actions',
+        <TouchableOpacity style={styles.refreshBtn} onPress={refreshAllPlatformData}>
+          <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
+          <Text style={styles.refreshBtnText}>Sync Feed</Text>
+        </TouchableOpacity>
+      )}
+
+      <View style={styles.filterLine}>
+        {[
+          { id: 'all', label: 'All Events' },
+          { id: 'hotel', label: 'Hotels' },
+          { id: 'admin', label: 'Owners & Admins' },
+          { id: 'destination', label: 'Destinations' },
+          { id: 'session', label: 'Live Session' },
+        ].map((f) => (
+          <TouchableOpacity
+            key={f.id}
+            style={[styles.filterChip, activityFilter === f.id && styles.filterChipActive]}
+            onPress={() => setActivityFilter(f.id)}
+          >
+            <Text style={[styles.filterChipText, activityFilter === f.id && styles.filterChipTextActive]}>
+              {f.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {unifiedActivityFeed.length === 0 ? (
+        <View style={styles.emptyCard}>
+          <LucideIcon name="clock" size={32} color="#807E78" />
+          <Text style={styles.emptyTitle}>No Activity Events Matching Filter</Text>
+          <Text style={styles.emptySub}>Try selecting "All Events" or synchronize data from MongoDB.</Text>
+        </View>
+      ) : (
+        <View style={styles.logsContainer}>
+          {unifiedActivityFeed.map((item) => (
+            <TouchableOpacity
+              key={item.id}
+              style={styles.logRow}
+              disabled={!item.hotelRef}
+              onPress={() => item.hotelRef && setViewingHotel(item.hotelRef)}
+              activeOpacity={item.hotelRef ? 0.8 : 1}
+            >
+              <View
+                style={[
+                  styles.logDot,
+                  item.tone === 'create'
+                    ? { backgroundColor: '#4E9F76' }
+                    : item.tone === 'delete'
+                      ? { backgroundColor: '#D9534F' }
+                      : item.tone === 'admin'
+                        ? { backgroundColor: '#5B9BD5' }
+                        : { backgroundColor: '#C5A46D' },
+                ]}
+              />
+              <View style={{ flex: 1 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <Text style={styles.logAction}>{item.action}</Text>
+                  <View style={styles.badgeNeutral}>
+                    <Text style={styles.badgeNeutralText}>{item.entityType.toUpperCase()}</Text>
+                  </View>
+                </View>
+                <Text style={styles.logDesc}>
+                  {item.title} — {item.detail}
+                </Text>
+              </View>
+              <Text style={styles.logTime}>{formatDateTime(item.timestamp)}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
     </View>
   );
 
   // ===========================================================================
-  // RENDER TAB: ADMINISTRATOR & OWNER MANAGEMENT
+  // TAB 6: GLOBAL DESTINATIONS MANAGEMENT (Super Admin Exclusive Write Access)
   // ===========================================================================
-  const renderAdminsTab = () => (
-    <View style={styles.tabContentInner}>
-      {/* Header */}
-      <View style={styles.sectionHeaderBar}>
-        <View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-            <Text style={styles.sectionHeaderTitle}>ADMINISTRATOR & OWNER MANAGEMENT ({admins.length})</Text>
-            <View style={styles.badgePendingCount}>
-              <Text style={styles.badgePendingCountText}>
-                {admins.filter((a) => a.role === 'superadmin').length} Super Admin • {admins.filter((a) => a.role === 'clientadmin').length} Hotel Owners
-              </Text>
-            </View>
-          </View>
-          <Text style={styles.sectionHeaderSubtitle}>
-            Manage privileged user accounts, promote or demote roles, and provision new administrator access.
-          </Text>
-        </View>
+  const renderDestinationsTab = () => {
+    const destStates = Array.from(new Set(destinations.map((d) => d.state).filter(Boolean))).sort();
+    const destCategories = Array.from(new Set(destinations.map((d) => d.category).filter(Boolean))).sort();
 
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <TouchableOpacity
-            style={styles.createAdminBtn}
-            onPress={() => setCreateAdminModalVisible(true)}
-            activeOpacity={0.85}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+    const filteredDests = destinations.filter((d) => {
+      if (destFilterState !== 'all' && d.state !== destFilterState) return false;
+      if (destFilterCategory !== 'all' && d.category !== destFilterCategory) return false;
+      if (destFilterStatus === 'active' && d.isActive === false) return false;
+      if (destFilterStatus === 'inactive' && d.isActive !== false) return false;
+      if (destSearchQuery.trim()) {
+        const q = destSearchQuery.trim().toLowerCase();
+        return (
+          (d.name || '').toLowerCase().includes(q) ||
+          (d.city || '').toLowerCase().includes(q) ||
+          (d.state || '').toLowerCase().includes(q) ||
+          (d.category || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+
+    return (
+      <View style={styles.tabContent}>
+        {renderSectionHeader(
+          `Global Tourist Destinations (${destinations.length})`,
+          'Curate national Indian destinations shown on the public Guest Portal. Hotel Admins remain strictly read-only.',
+          <View style={styles.headerActionGroup}>
+            <TouchableOpacity style={styles.primaryGoldBtn} onPress={handleOpenCreateDestModal}>
               <LucideIcon name="plus" size={14} color="#101114" />
-              <Text style={styles.createAdminBtnText}>Create Administrator</Text>
-            </View>
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.refreshBtn} onPress={loadAdmins} activeOpacity={0.8}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <LucideIcon name="refresh-cw" size={13} color="#F2EFE8" />
-              <Text style={styles.refreshBtnText}>Refresh</Text>
-            </View>
-          </TouchableOpacity>
-        </View>
-      </View>
-
-      {/* Search Input */}
-      <View style={styles.controlsBar}>
-        <View style={[styles.searchWrap, { maxWidth: '100%', flex: 1 }]}>
-          <Text style={styles.searchIcon}>⌕</Text>
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search administrators by username, email, or role..."
-            placeholderTextColor="#807E78"
-            value={adminSearchQuery}
-            onChangeText={setAdminSearchQuery}
-            autoCapitalize="none"
-          />
-          {adminSearchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setAdminSearchQuery('')} style={{ padding: 4 }}>
-              <LucideIcon name="x" size={13} color="#A5A39D" />
+              <Text style={styles.primaryGoldBtnText}>Add Destination</Text>
             </TouchableOpacity>
-          )}
-        </View>
-      </View>
-
-      {/* Administrators Table */}
-      <View style={styles.tableCard}>
-        {isLoadingAdmins ? (
-          <View style={styles.stateBox}>
-            <ActivityIndicator size="large" color="#C5A46D" />
-            <Text style={styles.stateText}>Loading administrators from backend database...</Text>
+            <TouchableOpacity style={styles.refreshBtn} onPress={loadDestinations}>
+              <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
+              <Text style={styles.refreshBtnText}>Refresh</Text>
+            </TouchableOpacity>
           </View>
-        ) : filteredAdmins.length === 0 ? (
-          <View style={styles.stateBox}>
-            <LucideIcon name="users" size={32} color="#A5A39D" style={{ marginBottom: 8 }} />
-            <Text style={styles.emptyTitle}>No Administrators Match Current Search</Text>
-            <Text style={styles.emptySubtitle}>Try searching for a different username or email address.</Text>
+        )}
+
+        <View style={styles.controlsCard}>
+          <View style={styles.searchBarRow}>
+            <View style={styles.searchInputBox}>
+              <LucideIcon name="search" size={14} color="#807E78" />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search destinations by name, Indian state, city, or category..."
+                placeholderTextColor="#807E78"
+                value={destSearchQuery}
+                onChangeText={setDestSearchQuery}
+              />
+            </View>
+          </View>
+
+          <View style={styles.filterGroupStack}>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterLine}>
+              <Text style={styles.filterGroupLabel}>STATUS:</Text>
+              {[
+                { id: 'all', label: 'All' },
+                { id: 'active', label: 'Active' },
+                { id: 'inactive', label: 'Inactive' },
+              ].map((st) => (
+                <TouchableOpacity
+                  key={st.id}
+                  style={[styles.filterChip, destFilterStatus === st.id && styles.filterChipActive]}
+                  onPress={() => setDestFilterStatus(st.id)}
+                >
+                  <Text style={[styles.filterChipText, destFilterStatus === st.id && styles.filterChipTextActive]}>
+                    {st.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            {destStates.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterLine}>
+                <Text style={styles.filterGroupLabel}>STATE:</Text>
+                <TouchableOpacity
+                  style={[styles.filterChip, destFilterState === 'all' && styles.filterChipActive]}
+                  onPress={() => setDestFilterState('all')}
+                >
+                  <Text style={[styles.filterChipText, destFilterState === 'all' && styles.filterChipTextActive]}>
+                    All States
+                  </Text>
+                </TouchableOpacity>
+                {destStates.map((st) => (
+                  <TouchableOpacity
+                    key={st}
+                    style={[styles.filterChip, destFilterState === st && styles.filterChipActive]}
+                    onPress={() => setDestFilterState(st)}
+                  >
+                    <Text style={[styles.filterChipText, destFilterState === st && styles.filterChipTextActive]}>
+                      {st}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+
+            {destCategories.length > 0 && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterLine}>
+                <Text style={styles.filterGroupLabel}>CATEGORY:</Text>
+                <TouchableOpacity
+                  style={[styles.filterChip, destFilterCategory === 'all' && styles.filterChipActive]}
+                  onPress={() => setDestFilterCategory('all')}
+                >
+                  <Text style={[styles.filterChipText, destFilterCategory === 'all' && styles.filterChipTextActive]}>
+                    All Categories
+                  </Text>
+                </TouchableOpacity>
+                {destCategories.map((c) => (
+                  <TouchableOpacity
+                    key={c}
+                    style={[styles.filterChip, destFilterCategory === c && styles.filterChipActive]}
+                    onPress={() => setDestFilterCategory(c)}
+                  >
+                    <Text style={[styles.filterChipText, destFilterCategory === c && styles.filterChipTextActive]}>
+                      {c}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+
+        {isLoadingDestinations ? (
+          <View style={styles.loadingState}>
+            <ActivityIndicator size="large" color="#C5A46D" />
+            <Text style={styles.loadingText}>Loading global destinations...</Text>
+          </View>
+        ) : filteredDests.length === 0 ? (
+          <View style={styles.emptyCard}>
+            <LucideIcon name="map-pin" size={32} color="#807E78" />
+            <Text style={styles.emptyTitle}>No Destinations Found</Text>
+            <Text style={styles.emptySub}>Add a new destination or adjust your current filters.</Text>
           </View>
         ) : (
-          <View style={styles.tableWrapper}>
-            <View style={styles.tableHeaderRow}>
-              <Text style={[styles.thCell, { flex: 2 }]}>ADMIN USERNAME & EMAIL</Text>
-              <Text style={[styles.thCell, { flex: 1.4 }]}>ROLE & PRIVILEGE</Text>
-              <Text style={[styles.thCell, { flex: 1.4 }]}>CONTACT NUMBER</Text>
-              <Text style={[styles.thCell, { flex: 1.4 }]}>REGISTERED DATE</Text>
-              <Text style={[styles.thCell, { flex: 1.2, textAlign: 'right' }]}>ACTIONS</Text>
-            </View>
+          <View style={{ gap: 12 }}>
+            {filteredDests.map((dest) => {
+              const isAct = dest.isActive !== false;
+              const hasImg = Boolean(dest.imageLink && dest.imageLink.trim());
+              return (
+                <View key={dest.destinationId || dest._id} style={styles.hotelCard}>
+                  <View style={styles.hotelCardTopRow}>
+                    {hasImg ? (
+                      <Image source={{ uri: dest.imageLink }} style={styles.hotelThumb} />
+                    ) : (
+                      <View style={[styles.hotelThumb, styles.thumbPlaceholder]}>
+                        <LucideIcon name="map-pin" size={24} color="#C5A46D" />
+                      </View>
+                    )}
 
-            {filteredAdmins.map((item, index) => {
+                    <View style={{ flex: 1, minWidth: 200 }}>
+                      <View style={styles.hotelTitleRow}>
+                        <Text style={styles.hotelTitle}>{dest.name}</Text>
+                        <View style={[styles.badge, isAct ? styles.badgeSuccess : styles.badgeDanger]}>
+                          <Text style={[styles.badgeText, isAct ? styles.badgeTextSuccess : styles.badgeTextDanger]}>
+                            {isAct ? 'ACTIVE' : 'INACTIVE'}
+                          </Text>
+                        </View>
+                        <View style={styles.badgeNeutral}>
+                          <Text style={styles.badgeNeutralText}>{dest.category || 'Curated'}</Text>
+                        </View>
+                      </View>
+
+                      <Text style={styles.compactRowSub}>
+                        {dest.city}, {dest.state} {dest.timings ? `• ${dest.timings}` : ''}
+                      </Text>
+                      {dest.description ? (
+                        <Text style={styles.metaMuted} numberOfLines={2}>
+                          {dest.description}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
+
+                  <View style={styles.hotelCardFooter}>
+                    <View style={styles.headerActionGroup}>
+                      <TouchableOpacity
+                        style={styles.inspectBtn}
+                        onPress={() => handleOpenEditDestModal(dest)}
+                      >
+                        <LucideIcon name="edit" size={12} color="#C5A46D" />
+                        <Text style={styles.inspectBtnText}>Edit</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.inspectBtn, { borderColor: isAct ? '#D49A3D66' : '#4E9F7666' }]}
+                        onPress={() => handleToggleDestStatus(dest)}
+                      >
+                        <LucideIcon name={isAct ? 'x-circle' : 'check-circle'} size={12} color={isAct ? '#D49A3D' : '#4E9F76'} />
+                        <Text style={[styles.inspectBtnText, { color: isAct ? '#D49A3D' : '#4E9F76' }]}>
+                          {isAct ? 'Deactivate' : 'Activate'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[styles.inspectBtn, { borderColor: '#D9534F66' }]}
+                      onPress={() => handleDeleteDestination(dest)}
+                    >
+                      <LucideIcon name="trash-2" size={12} color="#D9534F" />
+                      <Text style={[styles.inspectBtnText, { color: '#D9534F' }]}>Delete</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+      </View>
+    );
+  };
+
+  // ===========================================================================
+  // TAB 7: OWNERS & ADMINS MANAGEMENT
+  // ===========================================================================
+  const renderAdminsTab = () => {
+    const filteredAdmins = admins.filter((a) => {
+      if (!adminSearchQuery.trim()) return true;
+      const q = adminSearchQuery.trim().toLowerCase();
+      return (
+        (a.username || '').toLowerCase().includes(q) ||
+        (a.adminEmail || '').toLowerCase().includes(q) ||
+        (a.hotelAdminId || '').toLowerCase().includes(q) ||
+        (a.role || '').toLowerCase().includes(q)
+      );
+    });
+
+    return (
+      <View style={styles.tabContent}>
+        {renderSectionHeader(
+          `Owners & Administrators (${admins.length})`,
+          'Manage hotel owner accounts and platform Super Admins. Each Hotel Admin owns and manages their hotel portfolio independently.',
+          <View style={styles.headerActionGroup}>
+            <TouchableOpacity style={styles.primaryGoldBtn} onPress={() => setCreateAdminModalVisible(true)}>
+              <LucideIcon name="user-plus" size={14} color="#101114" />
+              <Text style={styles.primaryGoldBtnText}>Create Account</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.refreshBtn} onPress={loadAdmins}>
+              <LucideIcon name="refresh-cw" size={13} color="#C5A46D" />
+              <Text style={styles.refreshBtnText}>Refresh</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        <View style={styles.controlsCard}>
+          <View style={styles.searchInputBox}>
+            <LucideIcon name="search" size={14} color="#807E78" />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search accounts by username, email, owner ID, or role..."
+              placeholderTextColor="#807E78"
+              value={adminSearchQuery}
+              onChangeText={setAdminSearchQuery}
+            />
+          </View>
+        </View>
+
+        {isLoadingAdmins ? (
+          <View style={styles.loadingState}>
+            <ActivityIndicator size="large" color="#C5A46D" />
+            <Text style={styles.loadingText}>Loading registered accounts...</Text>
+          </View>
+        ) : (
+          <View style={{ gap: 10 }}>
+            {filteredAdmins.map((item) => {
               const isSuper = item.role === 'superadmin';
-              const isCurrent = item.username === currentUser?.username || item._id === currentUser?.id;
+              const isSelf = item.username === currentUser?.username;
+              const ownedCount =
+                platformMetrics.ownerHotelCounts[item.hotelAdminId] ||
+                platformMetrics.ownerHotelCounts[item.username] ||
+                0;
+              const ownerFilterKey = platformMetrics.ownerHotelCounts[item.hotelAdminId]
+                ? item.hotelAdminId
+                : item.username;
 
               return (
-                <View
-                  key={item._id || item.id || index}
-                  style={[styles.tableRow, index % 2 === 1 && styles.tableRowAlt]}
-                >
-                  <View style={[styles.tdCell, { flex: 2 }]}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                      <Text style={styles.adminUsernameText}>{item.username}</Text>
-                      {isCurrent && (
-                        <View style={styles.currentAdminBadge}>
-                          <Text style={styles.currentAdminBadgeText}>YOU (ACTIVE)</Text>
+                <View key={item._id || item.username} style={styles.adminCard}>
+                  <View style={styles.adminAvatar}>
+                    <LucideIcon name={isSuper ? 'shield-check' : 'user'} size={18} color={isSuper ? '#C5A46D' : '#F2EFE8'} />
+                  </View>
+
+                  <View style={{ flex: 1, minWidth: 180 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <Text style={styles.hotelTitle}>{item.username}</Text>
+                      <View style={[styles.badge, isSuper ? styles.badgeGold : styles.badgeSuccess]}>
+                        <Text style={[styles.badgeText, isSuper ? styles.badgeTextGold : styles.badgeTextSuccess]}>
+                          {isSuper ? 'SUPER ADMIN' : 'HOTEL OWNER'}
+                        </Text>
+                      </View>
+                      {isSelf && (
+                        <View style={styles.badgeNeutral}>
+                          <Text style={styles.badgeNeutralText}>CURRENT SESSION</Text>
+                        </View>
+                      )}
+                      {ownedCount > 0 && (
+                        <View style={styles.countBadgeGold}>
+                          <Text style={styles.countBadgeGoldText}>
+                            {ownedCount} {ownedCount === 1 ? 'Hotel' : 'Hotels'}
+                          </Text>
                         </View>
                       )}
                     </View>
-                    <Text style={styles.adminEmailText}>{item.adminEmail || (item.username + '@hotelportal.com')}</Text>
-                  </View>
-
-                  <View style={[styles.tdCell, { flex: 1.4 }]}>
-                    <View
-                      style={[
-                        styles.adminRolePill,
-                        isSuper ? styles.adminRolePillSuper : styles.adminRolePillOwner,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.adminRolePillText,
-                          isSuper ? { color: '#C5A46D' } : { color: '#A5A39D' },
-                        ]}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <LucideIcon name={isSuper ? "award" : "building-2"} size={12} color={isSuper ? "#C5A46D" : "#A5A39D"} />
-                          <Text style={[styles.adminRolePillText, isSuper ? { color: '#C5A46D' } : { color: '#A5A39D' }]}>
-                            {isSuper ? 'SUPER ADMIN' : 'HOTEL OWNER'}
-                          </Text>
-                        </View>
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={[styles.tdCell, { flex: 1.4 }]}>
-                    <Text style={styles.locationText}>{item.adminContactNumber || '+91 98765 43210'}</Text>
-                  </View>
-
-                  <View style={[styles.tdCell, { flex: 1.4 }]}>
-                    <Text style={styles.dateText}>
-                      {item.createdAt ? new Date(item.createdAt).toLocaleDateString() : 'Active Member'}
+                    <Text style={styles.compactRowSub}>
+                      {item.adminEmail || 'No email'} • ID: {item.hotelAdminId || 'N/A'}
+                    </Text>
+                    <Text style={styles.metaMuted}>
+                      {item.adminContactNumber || 'No contact'} • Joined: {formatDate(item.createdAt)}
                     </Text>
                   </View>
 
-                  <View style={[styles.tdCell, { flex: 1.2, flexDirection: 'row', justifyContent: 'flex-end' }]}>
-                    {isCurrent ? (
-                      <Text style={{ color: '#807E78', fontSize: 11, fontStyle: 'italic' }}>Protected</Text>
-                    ) : (
+                  <View style={styles.headerActionGroup}>
+                    {ownedCount > 0 && (
                       <TouchableOpacity
-                        style={styles.deleteAdminBtn}
-                        onPress={() => handleDeleteAdmin(item)}
-                        activeOpacity={0.8}
+                        style={styles.inspectBtn}
+                        onPress={() => openOwnerPortfolio(ownerFilterKey)}
                       >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                          <LucideIcon name="trash-2" size={12} color="#D9534F" />
-                          <Text style={styles.deleteAdminBtnText}>Delete</Text>
-                        </View>
+                        <LucideIcon name="building-2" size={12} color="#C5A46D" />
+                        <Text style={styles.inspectBtnText}>View Properties</Text>
+                      </TouchableOpacity>
+                    )}
+                    {!isSelf && (
+                      <TouchableOpacity
+                        style={[styles.inspectBtn, { borderColor: '#D9534F66' }]}
+                        onPress={() => handleDeleteAdmin(item)}
+                      >
+                        <LucideIcon name="trash-2" size={12} color="#D9534F" />
+                        <Text style={[styles.inspectBtnText, { color: '#D9534F' }]}>Remove</Text>
                       </TouchableOpacity>
                     )}
                   </View>
@@ -1640,61 +2279,111 @@ export default function SuperAdminDashboardScreen({
           </View>
         )}
       </View>
-    </View>
-  );
+    );
+  };
 
   // ===========================================================================
-  // RENDER TAB: PLATFORM AUDIT LOGS
+  // TAB 8: SYSTEM HEALTH & READ-ONLY SUBSCRIPTION (paidTill) VISIBILITY
   // ===========================================================================
-  const renderLogsTab = () => (
-    <View style={styles.tabContentInner}>
-      <View style={styles.sectionHeaderBar}>
-        <View>
-          <Text style={styles.sectionHeaderTitle}>PLATFORM AUDIT & EVENT LOGS</Text>
-          <Text style={styles.sectionHeaderSubtitle}>
-            Traceable log of approval decisions, administrator provisions, and governance events
-          </Text>
-        </View>
-        <TouchableOpacity
-          style={styles.refreshBtn}
-          onPress={() => logAuditEvent('AUDIT_SYNC', 'Platform audit log manually synchronized with backend state', 'info')}
-          activeOpacity={0.8}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <LucideIcon name="activity" size={13} color="#F2EFE8" />
-            <Text style={styles.refreshBtnText}>Ping Event Bus</Text>
+  const renderSystemTab = () => (
+    <View style={styles.tabContent}>
+      {renderSectionHeader(
+        'System Governance & Subscription Visibility',
+        'Platform RBAC guardrails, public visibility architecture, and read-only paidTill coverage status across registered hotels'
+      )}
+
+      <View style={styles.dualColumnGrid}>
+        {[
+          {
+            title: 'Direct Owner Property Control',
+            desc: 'Hotel Admins (clientadmin) create and update their own properties directly with immediate active visibility—zero manual approval bottleneck.',
+            icon: 'check-circle',
+            color: '#4E9F76',
+          },
+          {
+            title: 'Multi-Tenant Ownership Isolation',
+            desc: 'Backend JWT ownership guardrails strictly prevent one Hotel Admin from viewing, modifying, or deleting another owner’s hotels or components.',
+            icon: 'lock',
+            color: '#C5A46D',
+          },
+          {
+            title: 'Global Destinations Governance',
+            desc: 'National destinations remain exclusively Super Admin managed via requireSuperAdmin middleware while Hotel Admins receive read-only access.',
+            icon: 'shield-check',
+            color: '#5B9BD5',
+          },
+          {
+            title: 'MongoDB Atlas Sync',
+            desc: `Connected properties: ${platformMetrics.totalHotels} • Accounts: ${admins.length} • Destinations: ${platformMetrics.totalDestinations}.`,
+            icon: 'database',
+            color: '#4E9F76',
+          },
+        ].map((card) => (
+          <View key={card.title} style={[styles.panelCard, isDesktop && styles.panelHalf]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <LucideIcon name={card.icon} size={18} color={card.color} />
+              <Text style={styles.panelTitle}>{card.title}</Text>
+            </View>
+            <Text style={styles.metaMuted}>{card.desc}</Text>
           </View>
-        </TouchableOpacity>
+        ))}
       </View>
 
-      <View style={styles.sectionCard}>
-        {auditLogs.length === 0 ? (
-          <View style={styles.emptyActivityBox}>
-            <LucideIcon name="file-text" size={32} color="#A5A39D" style={{ marginBottom: 8 }} />
-            <Text style={styles.emptyActivityTitle}>No Audit Events Logged in Current Session</Text>
-            <Text style={styles.emptyActivitySub}>
-              All administrative decisions (approvals, rejections, administrator creations) will be recorded here live in real time.
-            </Text>
+      {/* Read-only paidTill visibility table */}
+      <View style={styles.panelCard}>
+        <View style={styles.panelHeaderRow}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <LucideIcon name="credit-card" size={16} color="#C5A46D" />
+            <Text style={styles.panelTitle}>Property Subscription Coverage (Read-Only paidTill)</Text>
           </View>
+          <Text style={styles.compactRowSub}>{hotels.length} properties</Text>
+        </View>
+
+        {hotels.length === 0 ? (
+          <Text style={styles.emptyMiniText}>No properties recorded.</Text>
         ) : (
-          <View style={styles.auditList}>
-            {auditLogs.map((log) => (
-              <View key={log.id} style={styles.auditItem}>
-                <Text style={styles.auditTimeText}>{log.time}</Text>
-                <View
-                  style={[
-                    styles.auditActionBadge,
-                    log.type === 'approve' && { backgroundColor: 'rgba(78, 159, 118, 0.15)', borderColor: '#4E9F76' },
-                    log.type === 'reject' && { backgroundColor: 'rgba(217, 83, 79, 0.15)', borderColor: '#D9534F' },
-                    log.type === 'create' && { backgroundColor: 'rgba(197, 164, 109, 0.15)', borderColor: '#C5A46D' },
-                    log.type === 'delete' && { backgroundColor: 'rgba(148, 163, 184, 0.15)', borderColor: '#A5A39D' },
-                  ]}
+          <View style={{ gap: 8 }}>
+            {hotels.map((h) => {
+              const info = getPaidTillInfo(h.paidTill);
+              const ownerMeta = resolveOwnerMeta(h.hotelAdminId);
+              return (
+                <TouchableOpacity
+                  key={`sub-${h.hotelPropertyId || h.id}`}
+                  style={styles.compactRowItem}
+                  onPress={() => setViewingHotel(h)}
                 >
-                  <Text style={styles.auditActionText}>{log.action}</Text>
-                </View>
-                <Text style={styles.auditDescText}>{log.description}</Text>
-              </View>
-            ))}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.compactRowTitle}>{h.name || h.title}</Text>
+                    <Text style={styles.compactRowSub}>
+                      Owner: {ownerMeta.displayName} • Valid Till: {info.dateStr}
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.badge,
+                      info.tone === 'success'
+                        ? styles.badgeSuccess
+                        : info.tone === 'danger'
+                          ? styles.badgeDanger
+                          : styles.badgeNeutral,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.badgeText,
+                        info.tone === 'success'
+                          ? styles.badgeTextSuccess
+                          : info.tone === 'danger'
+                            ? styles.badgeTextDanger
+                            : styles.badgeNeutralText,
+                      ]}
+                    >
+                      {info.label}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
           </View>
         )}
       </View>
@@ -1702,497 +2391,210 @@ export default function SuperAdminDashboardScreen({
   );
 
   // ===========================================================================
-  // RENDER TAB: SYSTEM SECURITY & HEALTH
+  // SIDEBAR NAVIGATION
   // ===========================================================================
-  const renderSecurityTab = () => (
-    <View style={styles.tabContentInner}>
-      <View style={styles.sectionHeaderBar}>
+  const renderSidebar = () => (
+    <View style={[styles.sidebar, !isSidebarVisibleOnScreen && styles.sidebarMobileDrawer]}>
+      <View style={styles.sidebarBrand}>
+        <View style={styles.brandIconWrap}>
+          <LucideIcon name="shield-check" size={18} color="#101114" />
+        </View>
         <View>
-          <Text style={styles.sectionHeaderTitle}>SYSTEM SECURITY & ENVIRONMENT HEALTH</Text>
-          <Text style={styles.sectionHeaderSubtitle}>
-            Continuous status monitoring of backend REST API, MongoDB connection, JWT cryptographic integrity, and multi-tenant security
-          </Text>
+          <Text style={styles.sidebarBrandTitle}>PLATFORM CONSOLE</Text>
+          <Text style={styles.sidebarBrandSub}>Super Admin Analytics</Text>
         </View>
       </View>
 
-      <View style={styles.securityGrid}>
-        <View style={styles.securityItem}>
-          <LucideIcon name="database" size={18} color="#4E9F76" />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.securityTitle}>MongoDB Database (hotelApiDb)</Text>
-            <Text style={styles.securityDesc}>Connected to live MongoDB cluster. Strict schema validation enabled.</Text>
-          </View>
-          <View style={styles.verifiedBadge}>
-            <Text style={styles.verifiedBadgeText}>HEALTHY</Text>
-          </View>
-        </View>
+      <ScrollView style={styles.sidebarNavScroll} showsVerticalScrollIndicator={false}>
+        {SUPER_ADMIN_TABS.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <TouchableOpacity
+              key={tab.id}
+              style={[styles.navItem, isActive && styles.navItemActive]}
+              onPress={() => {
+                setActiveTab(tab.id);
+                setMobileSidebarOpen(false);
+              }}
+              activeOpacity={0.8}
+            >
+              <LucideIcon name={tab.icon} size={16} color={isActive ? '#C5A46D' : '#807E78'} />
+              <Text style={[styles.navItemText, isActive && styles.navItemTextActive]} numberOfLines={1}>
+                {tab.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+      </ScrollView>
 
-        <View style={styles.securityItem}>
-          <LucideIcon name="lock" size={18} color="#C5A46D" />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.securityTitle}>JWT Secret & Cryptographic Signature</Text>
-            <Text style={styles.securityDesc}>HMAC-SHA256 signature algorithm active. Tokens expire automatically after 24 hours.</Text>
-          </View>
-          <View style={styles.verifiedBadge}>
-            <Text style={styles.verifiedBadgeText}>SECURE</Text>
-          </View>
-        </View>
-
-        <View style={styles.securityItem}>
-          <LucideIcon name="shield-check" size={18} color="#C5A46D" />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.securityTitle}>Public Registration Privilege Escalation Guard</Text>
-            <Text style={styles.securityDesc}>Public registration hardcoded to role: "clientadmin". Super Admin creation requires authenticated master token.</Text>
-          </View>
-          <View style={styles.verifiedBadge}>
-            <Text style={styles.verifiedBadgeText}>PROTECTED</Text>
-          </View>
-        </View>
-
-        <View style={styles.securityItem}>
-          <LucideIcon name="server" size={18} color="#C5A46D" />
-          <View style={{ flex: 1 }}>
-            <Text style={styles.securityTitle}>Multi-Tenant Component Data Boundary</Text>
-            <Text style={styles.securityDesc}>Component controllers return empty arrays for unconfigured hotels with zero cross-tenant fallback leakage.</Text>
-          </View>
-          <View style={styles.verifiedBadge}>
-            <Text style={styles.verifiedBadgeText}>ENFORCED</Text>
-          </View>
-        </View>
+      <View style={styles.sidebarFooter}>
+        <TouchableOpacity style={styles.sidebarSecondaryBtn} onPress={onSwitchToOwnerAdmin}>
+          <LucideIcon name="sliders" size={14} color="#C5A46D" />
+          <Text style={styles.sidebarSecondaryBtnText}>Hotel Admin Mode</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.sidebarSecondaryBtn} onPress={onBackToGuestPortal}>
+          <LucideIcon name="arrow-left" size={14} color="#A5A39D" />
+          <Text style={styles.sidebarSecondaryBtnText}>Guest Portal</Text>
+        </TouchableOpacity>
+        <TouchableOpacity style={styles.sidebarLogoutBtn} onPress={onLogout}>
+          <LucideIcon name="log-out" size={14} color="#D9534F" />
+          <Text style={styles.sidebarLogoutBtnText}>Sign Out</Text>
+        </TouchableOpacity>
       </View>
     </View>
   );
 
   return (
     <View style={styles.rootContainer}>
-      {/* Toast Notification */}
-      {toastMessage && (
-        <View
-          style={[
-            styles.toastContainer,
-            toastMessage.type === 'error' && styles.toastError,
-            toastMessage.type === 'success' && styles.toastSuccess,
-          ]}
-        >
-          <Text style={styles.toastText}>{toastMessage.text}</Text>
-        </View>
-      )}
-
-      {/* Top Header Bar */}
-      <View style={styles.headerBar}>
-        <View style={styles.headerLeft}>
-          <View style={styles.crestCircle}>
-            <LucideIcon name="award" size={20} color="#C5A46D" />
-          </View>
+      {/* Top Bar */}
+      <View style={styles.topHeaderBar}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          {!isSidebarVisibleOnScreen && (
+            <TouchableOpacity
+              style={styles.mobileMenuBtn}
+              onPress={() => setMobileSidebarOpen((p) => !p)}
+            >
+              <LucideIcon name="menu" size={18} color="#C5A46D" />
+            </TouchableOpacity>
+          )}
           <View>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <Text style={styles.headerTitle}>SUPER ADMIN CONSOLE</Text>
-              <View style={styles.badgeSuperAdmin}>
-                <Text style={styles.badgeSuperAdminText}>PLATFORM MASTER</Text>
-              </View>
-            </View>
-            <Text style={styles.headerSubtitle}>
-              Logged in as {currentUser?.username || 'Super Admin'} ({currentUser?.email || 'admin@hotelportal.com'}) • Live MongoDB (hotelApiDb)
+            <Text style={styles.topHeaderTitle}>SUPER ADMIN MONITORING DASHBOARD</Text>
+            <Text style={styles.topHeaderSub}>
+              Signed in as {currentUser?.username || 'superadmin'} • Multi-Tenant Platform Oversight
             </Text>
           </View>
         </View>
 
-        <View style={styles.headerRight}>
-          <TouchableOpacity
-            style={styles.headerNavBtn}
-            onPress={onSwitchToOwnerAdmin}
-            activeOpacity={0.8}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <LucideIcon name="building-2" size={14} color="#F2EFE8" />
-              <Text style={styles.headerNavBtnText}>Hotel Owner View</Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.headerNavBtn}
-            onPress={onBackToGuestPortal}
-            activeOpacity={0.8}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <LucideIcon name="external-link" size={14} color="#F2EFE8" />
-              <Text style={styles.headerNavBtnText}>Guest Website</Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.logoutBtn}
-            onPress={onLogout}
-            activeOpacity={0.8}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
-              <LucideIcon name="log-out" size={13} color="#D9534F" />
-              <Text style={styles.logoutBtnText}>Logout</Text>
-            </View>
-          </TouchableOpacity>
+        <View style={styles.headerActionGroup}>
+          <View style={styles.liveDotPill}>
+            <View style={styles.liveGreenDot} />
+            <Text style={styles.liveDotText}>{platformMetrics.totalHotels} Hotels Live</Text>
+          </View>
         </View>
       </View>
 
-      {/* Main Layout: Sidebar Navigation + Content Area */}
-      <View style={[styles.bodyLayout, !isSidebarVisibleOnScreen && styles.bodyLayoutMobile]}>
-        {/* Sidebar (Desktop & Tablet: Permanent Vertical Sidebar) */}
-        {isSidebarVisibleOnScreen ? (
-          <View style={[styles.sidebar, isTablet && styles.sidebarTablet]}>
-            <ScrollView
-              showsVerticalScrollIndicator={false}
-              contentContainerStyle={styles.sidebarScrollContent}
-            >
-              <View style={styles.sidebarSectionHeader}>
-                <Text style={styles.sidebarSectionLabel}>GOVERNANCE & PLATFORM</Text>
-              </View>
+      {/* Main Split Workspace */}
+      <View style={styles.workspaceBody}>
+        {isSidebarVisibleOnScreen && renderSidebar()}
 
-              {SUPER_ADMIN_TABS.map((tab) => {
-                const isActive = activeTab === tab.id;
-                const hasBadge = tab.id === 'approvals' && pendingCount > 0;
-
-                return (
-                  <TouchableOpacity
-                    key={tab.id}
-                    style={[styles.sidebarTabBtn, isActive && styles.sidebarTabBtnActive]}
-                    onPress={() => setActiveTab(tab.id)}
-                    activeOpacity={0.8}
-                  >
-                    <LucideIcon name={tab.icon} size={17} color={isActive ? "#C5A46D" : "#A5A39D"} />
-                    <Text style={[styles.sidebarTabLabel, isActive && styles.sidebarTabLabelActive]}>
-                      {tab.label}
-                    </Text>
-                    {hasBadge ? (
-                      <View style={styles.sidebarBadge}>
-                        <Text style={styles.sidebarBadgeText}>{pendingCount}</Text>
-                      </View>
-                    ) : null}
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </View>
-        ) : (
-          /* Mobile Navigation Header & Collapsible Drawer */
-          <View style={styles.mobileNavContainer}>
-            <TouchableOpacity
-              style={styles.mobileNavPillRow}
-              onPress={() => setMobileSidebarOpen((prev) => !prev)}
-              activeOpacity={0.85}
-            >
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                <LucideIcon name="menu" size={16} color="#C5A46D" />
-                <Text style={styles.mobileNavPillLabel}>
-                  {SUPER_ADMIN_TABS.find((t) => t.id === activeTab)?.label || 'Navigation'}
-                </Text>
-              </View>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text style={styles.mobileNavPillHint}>
-                  {mobileSidebarOpen ? 'Close Menu ▲' : 'Open Sidebar ▼'}
-                </Text>
-                <LucideIcon name={mobileSidebarOpen ? "chevron-up" : "chevron-down"} size={14} color="#C5A46D" />
-              </View>
-            </TouchableOpacity>
-
-            {/* Mobile Vertical Sidebar Content */}
-            {mobileSidebarOpen && (
-              <View style={styles.mobileSidebarDrawer}>
-                <ScrollView
-                  style={{ maxHeight: 380 }}
-                  showsVerticalScrollIndicator={true}
-                  contentContainerStyle={styles.sidebarScrollContent}
-                >
-                  <View style={styles.sidebarSectionHeader}>
-                    <Text style={styles.sidebarSectionLabel}>GOVERNANCE & PLATFORM</Text>
-                  </View>
-                  {SUPER_ADMIN_TABS.map((tab) => {
-                    const isActive = activeTab === tab.id;
-                    const hasBadge = tab.id === 'approvals' && pendingCount > 0;
-
-                    return (
-                      <TouchableOpacity
-                        key={tab.id}
-                        style={[styles.sidebarTabBtn, isActive && styles.sidebarTabBtnActive]}
-                        onPress={() => {
-                          setActiveTab(tab.id);
-                          setMobileSidebarOpen(false);
-                        }}
-                        activeOpacity={0.8}
-                      >
-                        <LucideIcon name={tab.icon} size={17} color={isActive ? "#C5A46D" : "#A5A39D"} />
-                        <Text style={[styles.sidebarTabLabel, isActive && styles.sidebarTabLabelActive]}>
-                          {tab.label}
-                        </Text>
-                        {hasBadge ? (
-                          <View style={styles.sidebarBadge}>
-                            <Text style={styles.sidebarBadgeText}>{pendingCount}</Text>
-                          </View>
-                        ) : null}
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
-              </View>
-            )}
+        {!isSidebarVisibleOnScreen && mobileSidebarOpen && (
+          <View style={styles.mobileBackdrop}>
+            {renderSidebar()}
+            <TouchableOpacity style={{ flex: 1 }} onPress={() => setMobileSidebarOpen(false)} />
           </View>
         )}
 
-        {/* Content Pane */}
-        <ScrollView style={styles.contentArea} contentContainerStyle={styles.contentAreaInner}>
+        <ScrollView style={styles.mainCanvas} contentContainerStyle={styles.mainCanvasContent}>
+          {errorMessage && (
+            <View style={styles.errorBanner}>
+              <LucideIcon name="alert-triangle" size={16} color="#D9534F" />
+              <Text style={styles.errorBannerText}>{errorMessage}</Text>
+            </View>
+          )}
+
           {activeTab === 'overview' && renderOverviewTab()}
-          {activeTab === 'approvals' && renderApprovalsTab()}
           {activeTab === 'hotels' && renderHotelsTab()}
+          {activeTab === 'analytics' && renderAnalyticsTab()}
+          {activeTab === 'map' && renderMapTab()}
+          {activeTab === 'activity' && renderActivityTab()}
           {activeTab === 'destinations' && renderDestinationsTab()}
           {activeTab === 'admins' && renderAdminsTab()}
-          {activeTab === 'logs' && renderLogsTab()}
-          {activeTab === 'security' && renderSecurityTab()}
+          {activeTab === 'system' && renderSystemTab()}
         </ScrollView>
       </View>
 
-      {/* =================================================================== */}
-      {/* 1. COMPLETE HOTEL VIEW MODAL                                        */}
-      {/* =================================================================== */}
-      {viewingHotel && (
-        <Modal
-          visible={!!viewingHotel}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setViewingHotel(null)}
+      {/* Toast Notification */}
+      {toastMessage && (
+        <View
+          style={[
+            styles.toastPill,
+            toastMessage.type === 'error'
+              ? { borderColor: '#D9534F' }
+              : toastMessage.type === 'success'
+                ? { borderColor: '#4E9F76' }
+                : { borderColor: '#C5A46D' },
+          ]}
         >
+          <LucideIcon
+            name={toastMessage.type === 'error' ? 'alert-triangle' : 'info'}
+            size={15}
+            color={toastMessage.type === 'error' ? '#D9534F' : toastMessage.type === 'success' ? '#4E9F76' : '#C5A46D'}
+          />
+          <Text style={styles.toastText}>{toastMessage.text}</Text>
+        </View>
+      )}
+
+      {/* READ-ONLY HOTEL INSPECTION MODAL (Zero Edit / Zero Approve / Zero Reject) */}
+      {viewingHotel && (
+        <Modal visible transparent animationType="fade" onRequestClose={() => setViewingHotel(null)}>
           <View style={styles.modalBackdrop}>
-            <View style={[styles.modalCard, isDesktop && { width: '68%', maxHeight: '90%' }]}>
-              {/* Modal Header */}
+            <View style={styles.modalCard}>
               <View style={styles.modalHeader}>
                 <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <Text style={styles.modalHeaderTitle} numberOfLines={1}>
-                      {viewingHotel.name || viewingHotel.title}
-                    </Text>
-                    <View
-                      style={[
-                        styles.statusPill,
-                        viewingHotel.status === 'approved' && styles.statusApproved,
-                        viewingHotel.status === 'rejected' && styles.statusRejected,
-                        (!viewingHotel.status || viewingHotel.status === 'pending') && styles.statusPending,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusPillText,
-                          viewingHotel.status === 'approved' && { color: '#4E9F76' },
-                          viewingHotel.status === 'rejected' && { color: '#D9534F' },
-                          (!viewingHotel.status || viewingHotel.status === 'pending') && { color: '#D49A3D' },
-                        ]}
-                      >
-                        {(viewingHotel.status || 'pending').toUpperCase()}
-                      </Text>
-                    </View>
-                  </View>
-                  <Text style={styles.modalHeaderSubtitle}>
-                    Submitted by Owner: <Text style={{ color: '#C5A46D' }}>{viewingHotel.hotelAdminId || 'admin'}</Text>
-                  </Text>
+                  <Text style={styles.modalEyebrow}>READ-ONLY PROPERTY TELEMETRY</Text>
+                  <Text style={styles.modalTitle}>{viewingHotel.name || viewingHotel.title}</Text>
                 </View>
-                <TouchableOpacity
-                  style={styles.modalCloseBtn}
-                  onPress={() => setViewingHotel(null)}
-                >
+                <TouchableOpacity onPress={() => setViewingHotel(null)} style={styles.modalCloseBtn}>
                   <LucideIcon name="x" size={16} color="#A5A39D" />
                 </TouchableOpacity>
               </View>
 
-              <ScrollView style={styles.modalBodyScroll}>
-                {/* Rejection Notice if rejected */}
-                {viewingHotel.status === 'rejected' && (
-                  <View style={styles.rejectionNoticeCard}>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <LucideIcon name="alert-triangle" size={14} color="#D9534F" />
-                        <Text style={styles.rejectionNoticeTitle}>REJECTION DETAILS</Text>
-                      </View>
-                    <Text style={styles.rejectionNoticeText}>
-                      {viewingHotel.rejectionReason || 'No specific rejection reason provided.'}
-                    </Text>
+              <ScrollView style={{ maxHeight: 500 }} contentContainerStyle={{ padding: 18, gap: 14 }}>
+                {(viewingHotel.imageLink || (Array.isArray(viewingHotel.images) && viewingHotel.images[0])) ? (
+                  <Image
+                    source={{ uri: viewingHotel.imageLink || viewingHotel.images[0] }}
+                    style={styles.modalHeroImg}
+                  />
+                ) : (
+                  <View style={[styles.modalHeroImg, styles.thumbPlaceholder]}>
+                    <LucideIcon name="hotel" size={38} color="#C5A46D" />
                   </View>
                 )}
 
-                {/* Details Grid */}
-                <View style={styles.detailsGrid}>
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>PROPERTY ID</Text>
-                    <Text style={styles.detailValue}>
-                      {viewingHotel.hotelPropertyId || viewingHotel.id || viewingHotel._id}
-                    </Text>
-                  </View>
-
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>CITY / AREA</Text>
-                    <Text style={styles.detailValue}>{viewingHotel.city || viewingHotel.location || 'N/A'}</Text>
-                  </View>
-
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>CONTACT NUMBER</Text>
-                    <Text style={styles.detailValue}>{viewingHotel.contactNumber || viewingHotel.hotelContactNumber || 'N/A'}</Text>
-                  </View>
-
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>PRICE PER NIGHT</Text>
-                    <Text style={styles.detailValue}>{viewingHotel.pricePerNight || 'N/A'}</Text>
-                  </View>
-
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>STAR RATING</Text>
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-                      <LucideIcon name="star" size={13} color="#C5A46D" />
-                      <Text style={styles.detailValue}>
-                        {viewingHotel.rating ? `${viewingHotel.rating} / 5.0` : 'Unrated'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.detailItem}>
-                    <Text style={styles.detailLabel}>GPS LAT / LONG</Text>
-                    <Text style={styles.detailValue}>
-                      {viewingHotel.latitude != null ? viewingHotel.latitude : 'N/A'},{' '}
-                      {viewingHotel.longitude != null ? viewingHotel.longitude : 'N/A'}
-                    </Text>
-                  </View>
-                </View>
-
-                {/* Full Address */}
-                <View style={styles.fullAddressCard}>
-                  <Text style={styles.detailLabel}>FULL PROPERTY ADDRESS</Text>
-                  <Text style={styles.addressText}>{viewingHotel.address || 'No address provided'}</Text>
-                </View>
-
-                {/* Tagline / Subtitle */}
-                {viewingHotel.subtitle ? (
-                  <View style={styles.fullAddressCard}>
-                    <Text style={styles.detailLabel}>TAGLINE / DESCRIPTION</Text>
-                    <Text style={styles.addressText}>{viewingHotel.subtitle}</Text>
-                  </View>
-                ) : null}
-
-                {/* Uploaded Images Gallery (up to 8) */}
-                <View style={styles.modalGallerySection}>
-                  <Text style={styles.galleryHeading}>
-                    UPLOADED HOTEL IMAGES (
-                    {Array.isArray(viewingHotel.images) ? viewingHotel.images.length : (viewingHotel.imageLink ? 1 : 0)} / 8 IMAGES)
-                  </Text>
-                  <View style={styles.galleryGrid}>
-                    {(Array.isArray(viewingHotel.images) && viewingHotel.images.length > 0
-                      ? viewingHotel.images
-                      : viewingHotel.imageLink
-                      ? [viewingHotel.imageLink]
-                      : []
-                    ).map((imgUrl, imgIdx) => (
-                      <View key={imgIdx} style={styles.galleryImageCard}>
-                        <Image source={{ uri: imgUrl }} style={styles.galleryImageThumb} />
-                        <View style={styles.gallerySlotBadge}>
-                          <Text style={styles.gallerySlotBadgeText}>Photo #{imgIdx + 1}</Text>
-                        </View>
-                      </View>
+                {Array.isArray(viewingHotel.images) && viewingHotel.images.length > 1 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                    {viewingHotel.images.map((imgUrl, idx) => (
+                      <Image key={`${idx}-${imgUrl}`} source={{ uri: imgUrl }} style={styles.modalGalleryThumb} />
                     ))}
-                  </View>
-                </View>
+                  </ScrollView>
+                )}
+
+                {(() => {
+                  const ownerMeta = resolveOwnerMeta(viewingHotel.hotelAdminId);
+                  const coords = parseValidCoords(viewingHotel);
+                  const subInfo = getPaidTillInfo(viewingHotel.paidTill);
+                  const rows = [
+                    { label: 'Property ID', value: viewingHotel.hotelPropertyId || viewingHotel.id },
+                    { label: 'Owner Account', value: `${ownerMeta.displayName} (${ownerMeta.ownerId})` },
+                    { label: 'Owner Email', value: ownerMeta.email || 'Not listed' },
+                    { label: 'Operational Availability', value: viewingHotel.availability || 'Available' },
+                    { label: 'City & State', value: `${viewingHotel.city || 'N/A'}, ${viewingHotel.state || 'Unspecified'}` },
+                    { label: 'Full Address', value: viewingHotel.address || 'Not configured' },
+                    { label: 'GPS Coordinates', value: coords ? `${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}` : 'Not configured' },
+                    { label: 'Contact Number', value: viewingHotel.contactNumber || 'Not configured' },
+                    { label: 'Tariff / Night', value: viewingHotel.pricePerNight || 'Not specified' },
+                    { label: 'Rating', value: viewingHotel.rating != null ? `${viewingHotel.rating} Stars` : 'Unrated' },
+                    { label: 'Accepted Payments', value: (viewingHotel.paymentMethods || []).join(', ') || 'None specified' },
+                    { label: 'Subscription (paidTill)', value: `${subInfo.dateStr} (${subInfo.label})` },
+                    { label: 'Created At', value: formatDateTime(viewingHotel.createdAt) },
+                    { label: 'Last Updated', value: formatDateTime(viewingHotel.updatedAt) },
+                  ];
+                  return (
+                    <View style={styles.detailGrid}>
+                      {rows.map((r) => (
+                        <View key={r.label} style={styles.detailRow}>
+                          <Text style={styles.detailLabel}>{r.label}</Text>
+                          <Text style={styles.detailValue}>{r.value}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  );
+                })()}
               </ScrollView>
 
-              {/* Modal Footer Actions */}
               <View style={styles.modalFooter}>
-                <TouchableOpacity
-                  style={styles.modalFooterDismissBtn}
-                  onPress={() => setViewingHotel(null)}
-                >
-                  <Text style={styles.modalFooterDismissText}>Close</Text>
-                </TouchableOpacity>
-
-                <View style={{ flexDirection: 'row', gap: 10 }}>
-                  {viewingHotel.status !== 'rejected' && (
-                    <TouchableOpacity
-                      style={styles.modalRejectBtn}
-                      onPress={() => {
-                        const target = viewingHotel;
-                        handleOpenRejectModal(target);
-                      }}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <LucideIcon name="x" size={14} color="#D9534F" />
-                    <Text style={styles.modalRejectBtnText}>Reject Hotel</Text>
-                  </View>
-                    </TouchableOpacity>
-                  )}
-
-                  {viewingHotel.status !== 'approved' && (
-                    <TouchableOpacity
-                      style={styles.modalApproveBtn}
-                      onPress={() => handleAccept(viewingHotel)}
-                    >
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <LucideIcon name="check" size={14} color="#101114" />
-                    <Text style={styles.modalApproveBtnText}>Approve Hotel</Text>
-                  </View>
-                    </TouchableOpacity>
-                  )}
-                </View>
-              </View>
-            </View>
-          </View>
-        </Modal>
-      )}
-
-      {/* =================================================================== */}
-      {/* 2. REJECTION REASON MODAL                                           */}
-      {/* =================================================================== */}
-      {rejectingHotel && (
-        <Modal
-          visible={!!rejectingHotel}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setRejectingHotel(null)}
-        >
-          <View style={styles.modalBackdrop}>
-            <View style={[styles.modalCard, { width: isDesktop ? 540 : '92%' }]}>
-              <View style={styles.modalHeader}>
-                <View>
-                  <Text style={styles.modalHeaderTitle}>REJECT HOTEL SUBMISSION</Text>
-                  <Text style={styles.modalHeaderSubtitle}>
-                    {rejectingHotel.name || rejectingHotel.title}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  style={styles.modalCloseBtn}
-                  onPress={() => setRejectingHotel(null)}
-                >
-                  <LucideIcon name="x" size={16} color="#A5A39D" />
-                </TouchableOpacity>
-              </View>
-
-              <View style={{ padding: 20 }}>
-                <Text style={styles.rejectModalLabel}>REJECTION REASON (COMMUNICATED TO OWNER):</Text>
-                <TextInput
-                  style={styles.rejectReasonInput}
-                  multiline
-                  numberOfLines={4}
-                  placeholder="e.g. Incomplete address, coordinates do not match location, or missing pictures."
-                  placeholderTextColor="#807E78"
-                  value={rejectionReasonInput}
-                  onChangeText={setRejectionReasonInput}
-                />
-                <Text style={styles.rejectModalHint}>
-                  The hotel owner will see this explanation in their dashboard and can make updates to resubmit.
-                </Text>
-              </View>
-
-              <View style={styles.modalFooter}>
-                <TouchableOpacity
-                  style={styles.modalFooterDismissBtn}
-                  onPress={() => setRejectingHotel(null)}
-                >
-                  <Text style={styles.modalFooterDismissText}>Cancel</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.modalRejectConfirmBtn}
-                  onPress={handleConfirmReject}
-                >
-                  <Text style={styles.modalRejectConfirmText}>Confirm Rejection</Text>
+                <TouchableOpacity style={styles.modalFooterDismissBtn} onPress={() => setViewingHotel(null)}>
+                  <Text style={styles.modalFooterDismissText}>Close Inspection</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -2200,127 +2602,90 @@ export default function SuperAdminDashboardScreen({
         </Modal>
       )}
 
-      {/* =================================================================== */}
-      {/* 3. CREATE ADMINISTRATOR MODAL                                       */}
-      {/* =================================================================== */}
+      {/* CREATE ADMINISTRATOR / OWNER MODAL */}
       {createAdminModalVisible && (
-        <Modal
-          visible={createAdminModalVisible}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setCreateAdminModalVisible(false)}
-        >
+        <Modal visible transparent animationType="fade" onRequestClose={() => setCreateAdminModalVisible(false)}>
           <View style={styles.modalBackdrop}>
-            <View style={[styles.modalCard, { width: isDesktop ? 560 : '94%' }]}>
+            <View style={styles.modalCard}>
               <View style={styles.modalHeader}>
-                <View>
-                  <Text style={styles.modalHeaderTitle}>PROVISION NEW ADMINISTRATOR</Text>
-                  <Text style={styles.modalHeaderSubtitle}>
-                    Create a verified administrator account with Super Admin or Hotel Owner privileges
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  style={styles.modalCloseBtn}
-                  onPress={() => setCreateAdminModalVisible(false)}
-                >
+                <Text style={styles.modalTitle}>Create Platform Account</Text>
+                <TouchableOpacity onPress={() => setCreateAdminModalVisible(false)} style={styles.modalCloseBtn}>
                   <LucideIcon name="x" size={16} color="#A5A39D" />
                 </TouchableOpacity>
               </View>
 
-              <ScrollView style={{ padding: 20 }}>
-                {/* Role Selector */}
-                <Text style={styles.formFieldLabel}>ACCOUNT ROLE & PRIVILEGES *</Text>
+              <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ padding: 18, gap: 12 }}>
+                <Text style={styles.formFieldLabel}>ROLE SELECTION</Text>
                 <View style={styles.roleSelectorRow}>
-                  <TouchableOpacity
-                    style={[
-                      styles.roleOptionCard,
-                      newAdminForm.role === 'clientadmin' && styles.roleOptionCardActive,
-                    ]}
-                    onPress={() => setNewAdminForm((f) => ({ ...f, role: 'clientadmin' }))}
-                    activeOpacity={0.8}
-                  >
-                    <LucideIcon name="building-2" size={18} color="#A5A39D" />
-                    <Text style={styles.roleOptionTitle}>Hotel Owner</Text>
-                    <Text style={styles.roleOptionSub}>Manages property amenities & operations</Text>
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    style={[
-                      styles.roleOptionCard,
-                      newAdminForm.role === 'superadmin' && styles.roleOptionCardActive,
-                    ]}
-                    onPress={() => setNewAdminForm((f) => ({ ...f, role: 'superadmin' }))}
-                    activeOpacity={0.8}
-                  >
-                    <LucideIcon name="award" size={18} color="#C5A46D" />
-                    <Text style={styles.roleOptionTitle}>Super Admin</Text>
-                    <Text style={styles.roleOptionSub}>Global approvals & governance master</Text>
-                  </TouchableOpacity>
+                  {[
+                    { id: 'clientadmin', title: 'Hotel Owner', sub: 'Manages own multi-hotel portfolio' },
+                    { id: 'superadmin', title: 'Super Admin', sub: 'Platform monitoring & destinations' },
+                  ].map((r) => (
+                    <TouchableOpacity
+                      key={r.id}
+                      style={[styles.roleOptionCard, newAdminForm.role === r.id && styles.roleOptionCardActive]}
+                      onPress={() => setNewAdminForm((p) => ({ ...p, role: r.id }))}
+                    >
+                      <Text style={styles.roleOptionTitle}>{r.title}</Text>
+                      <Text style={styles.roleOptionSub}>{r.sub}</Text>
+                    </TouchableOpacity>
+                  ))}
                 </View>
 
-                {/* Form Fields */}
                 <Text style={styles.formFieldLabel}>USERNAME *</Text>
                 <TextInput
                   style={styles.formTextInput}
-                  placeholder="e.g. manager_taj"
+                  placeholder="e.g. taj_group_owner"
                   placeholderTextColor="#807E78"
                   value={newAdminForm.username}
-                  onChangeText={(text) => setNewAdminForm((f) => ({ ...f, username: text }))}
+                  onChangeText={(v) => setNewAdminForm((p) => ({ ...p, username: v }))}
                   autoCapitalize="none"
                 />
 
                 <Text style={styles.formFieldLabel}>PASSWORD *</Text>
                 <TextInput
                   style={styles.formTextInput}
-                  placeholder="Enter secure initial password"
+                  placeholder="Minimum 6 characters"
                   placeholderTextColor="#807E78"
                   secureTextEntry
                   value={newAdminForm.password}
-                  onChangeText={(text) => setNewAdminForm((f) => ({ ...f, password: text }))}
+                  onChangeText={(v) => setNewAdminForm((p) => ({ ...p, password: v }))}
                 />
 
-                <Text style={styles.formFieldLabel}>ADMIN EMAIL</Text>
+                <Text style={styles.formFieldLabel}>EMAIL</Text>
                 <TextInput
                   style={styles.formTextInput}
-                  placeholder="e.g. manager@hotel.com"
+                  placeholder="owner@hotelgroup.com"
                   placeholderTextColor="#807E78"
-                  keyboardType="email-address"
                   value={newAdminForm.email}
-                  onChangeText={(text) => setNewAdminForm((f) => ({ ...f, email: text }))}
+                  onChangeText={(v) => setNewAdminForm((p) => ({ ...p, email: v }))}
                   autoCapitalize="none"
                 />
 
-                <Text style={styles.formFieldLabel}>CONTACT PHONE</Text>
+                <Text style={styles.formFieldLabel}>CONTACT NUMBER</Text>
                 <TextInput
                   style={styles.formTextInput}
-                  placeholder="e.g. +91 98765 43210"
+                  placeholder="+91 98765 43210"
                   placeholderTextColor="#807E78"
                   value={newAdminForm.contactNumber}
-                  onChangeText={(text) => setNewAdminForm((f) => ({ ...f, contactNumber: text }))}
+                  onChangeText={(v) => setNewAdminForm((p) => ({ ...p, contactNumber: v }))}
                 />
 
-                <Text style={styles.formFieldLabel}>OFFICE / PROPERTY ADDRESS</Text>
+                <Text style={styles.formFieldLabel}>OFFICE ADDRESS</Text>
                 <TextInput
                   style={styles.formTextInput}
-                  placeholder="e.g. Bengaluru Property Office"
+                  placeholder="City / Corporate Office"
                   placeholderTextColor="#807E78"
                   value={newAdminForm.address}
-                  onChangeText={(text) => setNewAdminForm((f) => ({ ...f, address: text }))}
+                  onChangeText={(v) => setNewAdminForm((p) => ({ ...p, address: v }))}
                 />
               </ScrollView>
 
               <View style={styles.modalFooter}>
-                <TouchableOpacity
-                  style={styles.modalFooterDismissBtn}
-                  onPress={() => setCreateAdminModalVisible(false)}
-                >
+                <TouchableOpacity style={styles.modalFooterDismissBtn} onPress={() => setCreateAdminModalVisible(false)}>
                   <Text style={styles.modalFooterDismissText}>Cancel</Text>
                 </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={styles.modalSaveAdminBtn}
-                  onPress={handleCreateAdmin}
-                >
+                <TouchableOpacity style={styles.modalSaveAdminBtn} onPress={handleCreateAdmin}>
                   <Text style={styles.modalSaveAdminBtnText}>Create Account</Text>
                 </TouchableOpacity>
               </View>
@@ -2329,70 +2694,46 @@ export default function SuperAdminDashboardScreen({
         </Modal>
       )}
 
-      {/* =================================================================== */}
-      {/* 4. ADD / EDIT GLOBAL TOURIST DESTINATION MODAL                      */}
-      {/* =================================================================== */}
+      {/* CREATE / EDIT GLOBAL DESTINATION MODAL */}
       {destinationModalVisible && (
-        <Modal
-          visible={destinationModalVisible}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setDestinationModalVisible(false)}
-        >
+        <Modal visible transparent animationType="fade" onRequestClose={() => setDestinationModalVisible(false)}>
           <View style={styles.modalBackdrop}>
-            <View style={[styles.modalCard, { width: isDesktop ? 620 : '95%', maxHeight: '90%' }]}>
-              {/* Modal Header */}
+            <View style={styles.modalCard}>
               <View style={styles.modalHeader}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                  <LucideIcon name="map-pin" size={18} color="#C5A46D" />
-                  <View>
-                    <Text style={styles.modalTitle}>
-                      {destModalMode === 'create' ? 'ADD GLOBAL TOURIST DESTINATION' : 'EDIT GLOBAL DESTINATION'}
-                    </Text>
-                    <Text style={styles.modalSubtitle}>
-                      {destModalMode === 'create'
-                        ? 'Provision a centralized, Super Admin managed attraction across India'
-                        : `Editing destination ID: ${editingDestId}`}
-                    </Text>
-                  </View>
-                </View>
-                <TouchableOpacity
-                  style={styles.modalCloseBtn}
-                  onPress={() => setDestinationModalVisible(false)}
-                >
+                <Text style={styles.modalTitle}>
+                  {destModalMode === 'create' ? 'Add Global Tourist Destination' : 'Edit Global Destination'}
+                </Text>
+                <TouchableOpacity onPress={() => setDestinationModalVisible(false)} style={styles.modalCloseBtn}>
                   <LucideIcon name="x" size={16} color="#A5A39D" />
                 </TouchableOpacity>
               </View>
 
-              {/* Modal Body */}
-              <ScrollView style={{ padding: 20, maxHeight: 480 }} showsVerticalScrollIndicator={true}>
-                {/* Destination Name */}
+              <ScrollView style={{ maxHeight: 500 }} contentContainerStyle={{ padding: 18, gap: 10 }}>
                 <Text style={styles.formFieldLabel}>DESTINATION NAME *</Text>
                 <TextInput
                   style={styles.formTextInput}
-                  placeholder="e.g., Mysore Palace, Qutub Minar, Gateway of India"
+                  placeholder="e.g. Mysore Palace"
                   placeholderTextColor="#807E78"
                   value={destForm.name}
                   onChangeText={(v) => setDestForm((p) => ({ ...p, name: v }))}
                 />
 
-                {/* State & City */}
-                <View style={{ flexDirection: 'row', gap: 12, marginTop: 4 }}>
+                <View style={{ flexDirection: 'row', gap: 10 }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.formFieldLabel}>INDIAN STATE *</Text>
+                    <Text style={styles.formFieldLabel}>STATE *</Text>
                     <TextInput
                       style={styles.formTextInput}
-                      placeholder="e.g., Karnataka, Rajasthan, Delhi"
+                      placeholder="Karnataka"
                       placeholderTextColor="#807E78"
                       value={destForm.state}
                       onChangeText={(v) => setDestForm((p) => ({ ...p, state: v }))}
                     />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.formFieldLabel}>CITY / REGION *</Text>
+                    <Text style={styles.formFieldLabel}>CITY *</Text>
                     <TextInput
                       style={styles.formTextInput}
-                      placeholder="e.g., Mysuru, Jaipur, New Delhi"
+                      placeholder="Mysuru"
                       placeholderTextColor="#807E78"
                       value={destForm.city}
                       onChangeText={(v) => setDestForm((p) => ({ ...p, city: v }))}
@@ -2400,80 +2741,41 @@ export default function SuperAdminDashboardScreen({
                   </View>
                 </View>
 
-                {/* Category */}
-                <Text style={styles.formFieldLabel}>DESTINATION CATEGORY *</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 6 }}>
-                  {[
-                    'Heritage & Palaces',
-                    'Monuments & Forts',
-                    'Nature & Wildlife',
-                    'Spiritual & Pilgrimage',
-                    'Cultural & Arts',
-                    'Museums & Galleries',
-                    'Parks & Gardens',
-                    'Beaches & Coastal',
-                  ].map((cat) => (
-                    <TouchableOpacity
-                      key={cat}
-                      style={[
-                        styles.statusTabBtn,
-                        destForm.category === cat && styles.statusTabBtnActive,
-                        { marginRight: 6, paddingVertical: 5 },
-                      ]}
-                      onPress={() => setDestForm((p) => ({ ...p, category: cat }))}
-                      activeOpacity={0.8}
-                    >
-                      <Text
-                        style={[
-                          styles.statusTabBtnText,
-                          destForm.category === cat && styles.statusTabBtnTextActive,
-                          { fontSize: 11 },
-                        ]}
-                      >
-                        {cat}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-
-                {/* Description */}
-                <Text style={styles.formFieldLabel}>EDITORIAL DESCRIPTION</Text>
+                <Text style={styles.formFieldLabel}>CATEGORY</Text>
                 <TextInput
-                  style={[styles.formTextInput, { minHeight: 65, textAlignVertical: 'top' }]}
-                  placeholder="Verified historical context, architecture, royal significance, or visitor guidance..."
+                  style={styles.formTextInput}
+                  placeholder="Heritage & Palaces"
+                  placeholderTextColor="#807E78"
+                  value={destForm.category}
+                  onChangeText={(v) => setDestForm((p) => ({ ...p, category: v }))}
+                />
+
+                <Text style={styles.formFieldLabel}>DESCRIPTION</Text>
+                <TextInput
+                  style={[styles.formTextInput, { minHeight: 68 }]}
+                  placeholder="Key highlights for guests..."
                   placeholderTextColor="#807E78"
                   multiline
                   value={destForm.description}
                   onChangeText={(v) => setDestForm((p) => ({ ...p, description: v }))}
                 />
 
-                {/* Full Address */}
-                <Text style={styles.formFieldLabel}>PHYSICAL ADDRESS / LANDMARK</Text>
-                <TextInput
-                  style={styles.formTextInput}
-                  placeholder="e.g., Sayyaji Rao Road, Agrahara, Chamrajpura, Mysuru"
-                  placeholderTextColor="#807E78"
-                  value={destForm.address}
-                  onChangeText={(v) => setDestForm((p) => ({ ...p, address: v }))}
-                />
-
-                {/* Coordinates */}
-                <View style={{ flexDirection: 'row', gap: 12, marginTop: 4 }}>
+                <View style={{ flexDirection: 'row', gap: 10 }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.formFieldLabel}>LATITUDE (-90 to 90)</Text>
+                    <Text style={styles.formFieldLabel}>LATITUDE</Text>
                     <TextInput
                       style={styles.formTextInput}
-                      placeholder="e.g., 12.3052"
+                      placeholder="12.3052"
                       placeholderTextColor="#807E78"
                       value={destForm.latitude}
                       onChangeText={(v) => setDestForm((p) => ({ ...p, latitude: v }))}
                     />
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.formFieldLabel}>LONGITUDE (-180 to 180)</Text>
+                    <Text style={styles.formFieldLabel}>LONGITUDE</Text>
                     <TextInput
                       style={styles.formTextInput}
-                      placeholder="e.g., 76.6552"
+                      placeholder="76.6552"
                       placeholderTextColor="#807E78"
                       value={destForm.longitude}
                       onChangeText={(v) => setDestForm((p) => ({ ...p, longitude: v }))}
@@ -2481,59 +2783,27 @@ export default function SuperAdminDashboardScreen({
                   </View>
                 </View>
 
-                {/* Timings & Entry Fee */}
-                <View style={{ flexDirection: 'row', gap: 12, marginTop: 4 }}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.formFieldLabel}>OPENING TIMINGS</Text>
-                    <TextInput
-                      style={styles.formTextInput}
-                      placeholder="e.g., 10:00 AM - 5:30 PM Daily"
-                      placeholderTextColor="#807E78"
-                      value={destForm.timings}
-                      onChangeText={(v) => setDestForm((p) => ({ ...p, timings: v }))}
-                    />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.formFieldLabel}>ENTRY FEE (VERIFIED ONLY)</Text>
-                    <TextInput
-                      style={styles.formTextInput}
-                      placeholder="e.g., ₹100 for Indian Nationals"
-                      placeholderTextColor="#807E78"
-                      value={destForm.entryFee}
-                      onChangeText={(v) => setDestForm((p) => ({ ...p, entryFee: v }))}
-                    />
-                  </View>
-                </View>
-
-                {/* Image Link (Strictly URL, NO Base64) */}
-                <Text style={styles.formFieldLabel}>
-                  IMAGE LINK (HTTPS URL ONLY • NO BASE64)
-                </Text>
+                <Text style={styles.formFieldLabel}>TIMINGS</Text>
                 <TextInput
                   style={styles.formTextInput}
-                  placeholder="https://images.unsplash.com/... or hosted asset URL"
+                  placeholder="9:00 AM - 5:30 PM"
+                  placeholderTextColor="#807E78"
+                  value={destForm.timings}
+                  onChangeText={(v) => setDestForm((p) => ({ ...p, timings: v }))}
+                />
+
+                <Text style={styles.formFieldLabel}>IMAGE URL (HTTPS ONLY • NO BASE64)</Text>
+                <TextInput
+                  style={styles.formTextInput}
+                  placeholder="https://..."
                   placeholderTextColor="#807E78"
                   value={destForm.imageLink}
                   onChangeText={(v) => setDestForm((p) => ({ ...p, imageLink: v }))}
                   autoCapitalize="none"
                 />
-                <Text style={{ color: '#807E78', fontSize: 10, marginTop: 4 }}>
-                  Strict protection: Base64 image payloads are strictly rejected by the server to protect database health.
-                </Text>
 
-                {/* Active Status */}
                 <TouchableOpacity
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 10,
-                    marginTop: 14,
-                    padding: 10,
-                    backgroundColor: '#1C1D21',
-                    borderRadius: 8,
-                    borderWidth: 1,
-                    borderColor: '#2A2B31',
-                  }}
+                  style={styles.destToggleRow}
                   onPress={() => setDestForm((p) => ({ ...p, isActive: !p.isActive }))}
                   activeOpacity={0.8}
                 >
@@ -2542,39 +2812,28 @@ export default function SuperAdminDashboardScreen({
                     size={18}
                     color={destForm.isActive ? '#4E9F76' : '#807E78'}
                   />
-                  <View>
+                  <View style={{ flex: 1 }}>
                     <Text style={{ color: '#F2EFE8', fontSize: 12, fontWeight: '700' }}>
-                      Publish Immediately to Public Guest Directory
+                      Publish Immediately to Guest Portal
                     </Text>
-                    <Text style={{ color: '#807E78', fontSize: 10 }}>
-                      {destForm.isActive
-                        ? 'Status is ACTIVE: visible to all guests in the Guest Portal.'
-                        : 'Status is INACTIVE: staged in Super Admin console only.'}
+                    <Text style={{ color: '#807E78', fontSize: 10.5 }}>
+                      {destForm.isActive ? 'Active on public Guest Directory' : 'Staged in Super Admin console only'}
                     </Text>
                   </View>
                 </TouchableOpacity>
               </ScrollView>
 
-              {/* Modal Footer */}
               <View style={styles.modalFooter}>
-                <TouchableOpacity
-                  style={styles.modalFooterDismissBtn}
-                  onPress={() => setDestinationModalVisible(false)}
-                >
+                <TouchableOpacity style={styles.modalFooterDismissBtn} onPress={() => setDestinationModalVisible(false)}>
                   <Text style={styles.modalFooterDismissText}>Cancel</Text>
                 </TouchableOpacity>
-
                 <TouchableOpacity
                   style={[styles.modalSaveAdminBtn, isSavingDest && { opacity: 0.6 }]}
                   onPress={handleSaveDestination}
                   disabled={isSavingDest}
                 >
                   <Text style={styles.modalSaveAdminBtnText}>
-                    {isSavingDest
-                      ? 'Saving Destination...'
-                      : destModalMode === 'create'
-                      ? 'Create Destination'
-                      : 'Save Changes'}
+                    {isSavingDest ? 'Saving...' : destModalMode === 'create' ? 'Create Destination' : 'Save Changes'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -2589,9 +2848,9 @@ export default function SuperAdminDashboardScreen({
 const styles = StyleSheet.create({
   rootContainer: {
     flex: 1,
-    backgroundColor: '#101114',
+    backgroundColor: LUXURY_THEME?.colors?.bgPrimary || '#101114',
   },
-  headerBar: {
+  topHeaderBar: {
     backgroundColor: '#15161A',
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(197, 164, 109, 0.2)',
@@ -2600,1238 +2859,1066 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    flexWrap: 'wrap',
     gap: 12,
   },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  crestCircle: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(197, 164, 109, 0.15)',
-    borderWidth: 1.5,
-    borderColor: '#C5A46D',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  crestIcon: {
-    color: '#C5A46D',
-    fontSize: 18,
-    fontWeight: '800',
-  },
-  headerTitle: {
-    color: '#F2EFE8',
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: 0.8,
-  },
-  badgeSuperAdmin: {
-    backgroundColor: 'rgba(197, 164, 109, 0.15)',
+  mobileMenuBtn: {
+    padding: 8,
+    backgroundColor: '#1C1D21',
+    borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#C5A46D',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 12,
+    borderColor: '#2A2B31',
   },
-  badgeSuperAdminText: {
-    color: '#C5A46D',
-    fontSize: 9.5,
+  topHeaderTitle: {
+    color: '#F2EFE8',
+    fontSize: 14,
     fontWeight: '800',
-    letterSpacing: 0.8,
+    letterSpacing: 1.4,
   },
-  headerSubtitle: {
+  topHeaderSub: {
     color: '#A5A39D',
     fontSize: 11.5,
     marginTop: 2,
   },
-  headerRight: {
+  liveDotPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: 'rgba(78, 159, 118, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(78, 159, 118, 0.35)',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+  liveGreenDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#4E9F76',
+  },
+  liveDotText: {
+    color: '#4E9F76',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  workspaceBody: {
+    flex: 1,
+    flexDirection: 'row',
+    position: 'relative',
+  },
+  sidebar: {
+    width: 245,
+    backgroundColor: '#15161A',
+    borderRightWidth: 1,
+    borderRightColor: '#2A2B31',
+    padding: 14,
+    justifyContent: 'space-between',
+  },
+  sidebarMobileDrawer: {
+    height: '100%',
+    zIndex: 50,
+  },
+  mobileBackdrop: {
+    position: 'absolute',
+    inset: 0,
+    backgroundColor: 'rgba(0,0,0,0.65)',
+    flexDirection: 'row',
+    zIndex: 40,
+  },
+  sidebarBrand: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    flexWrap: 'wrap',
+    paddingBottom: 14,
+    marginBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2A2B31',
   },
-  headerNavBtn: {
-    backgroundColor: '#25262B',
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer', transition: 'all 0.15s ease' },
-    }),
+  brandIconWrap: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    backgroundColor: '#C5A46D',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  headerNavBtnText: {
+  sidebarBrandTitle: {
     color: '#F2EFE8',
     fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+  },
+  sidebarBrandSub: {
+    color: '#A5A39D',
+    fontSize: 10.5,
+  },
+  sidebarNavScroll: {
+    flex: 1,
+  },
+  navItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 9,
+    marginBottom: 4,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  navItemActive: {
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+  },
+  navItemText: {
+    color: '#A5A39D',
+    fontSize: 13,
+    fontWeight: '600',
+    flex: 1,
+  },
+  navItemTextActive: {
+    color: '#F2EFE8',
     fontWeight: '700',
   },
-  logoutBtn: {
+  sidebarFooter: {
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: '#2A2B31',
+    gap: 8,
+  },
+  sidebarSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 8,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  sidebarSecondaryBtnText: {
+    color: '#F2EFE8',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  sidebarLogoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 8,
     backgroundColor: 'rgba(217, 83, 79, 0.12)',
     borderWidth: 1,
     borderColor: 'rgba(217, 83, 79, 0.35)',
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer', transition: 'all 0.15s ease' },
-    }),
+    ...Platform.select({ web: { cursor: 'pointer' } }),
   },
-  logoutBtnText: {
+  sidebarLogoutBtnText: {
     color: '#D9534F',
     fontSize: 12,
     fontWeight: '700',
   },
-
-  // Body Layout: Sidebar + Content
-  bodyLayout: {
+  mainCanvas: {
     flex: 1,
+  },
+  mainCanvasContent: {
+    padding: 20,
+    paddingBottom: 48,
+    gap: 16,
+  },
+  tabContent: {
+    gap: 16,
+  },
+  sectionHeader: {
     flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 12,
   },
-  bodyLayoutMobile: {
-    flexDirection: 'column',
+  pageTitle: {
+    color: '#F2EFE8',
+    fontSize: 20,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
-  sidebar: {
-    width: 240,
-    backgroundColor: '#15161A',
-    borderRightWidth: 1,
-    borderRightColor: '#2A2B31',
+  pageSubtitle: {
+    color: '#A5A39D',
+    fontSize: 12.5,
+    marginTop: 4,
+    lineHeight: 18,
   },
-  sidebarTablet: {
-    width: 210,
+  headerActionGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
   },
-  sidebarMobile: {
+  primaryGoldBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#C5A46D',
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 8,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  primaryGoldBtnText: {
+    color: '#101114',
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  refreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  refreshBtnText: {
+    color: '#C5A46D',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  kpiGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 12,
+  },
+  kpiCard: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    padding: 16,
+    gap: 6,
+  },
+  kpiQuarter: {
+    width: '23.8%',
+    minWidth: 200,
+    flexGrow: 1,
+  },
+  kpiHalf: {
+    width: '48.5%',
+    minWidth: 220,
+    flexGrow: 1,
+  },
+  kpiFull: {
     width: '100%',
-    borderRightWidth: 0,
-    borderBottomWidth: 1,
-    borderBottomColor: '#2A2B31',
   },
-  mobileNavContainer: {
-    width: '100%',
-    backgroundColor: '#15161A',
-    borderBottomWidth: 1,
-    borderBottomColor: '#2A2B31',
-  },
-  mobileNavPillRow: {
+  kpiTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingVertical: 10,
-    paddingHorizontal: 16,
-    backgroundColor: '#1C1D21',
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
+    marginBottom: 4,
   },
-  mobileNavPillLabel: {
+  kpiIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kpiValue: {
+    fontSize: 24,
+    fontWeight: '800',
+  },
+  kpiLabel: {
     color: '#F2EFE8',
     fontSize: 13,
     fontWeight: '700',
   },
-  mobileNavPillHint: {
-    color: '#C5A46D',
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  mobileSidebarDrawer: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderTopWidth: 1,
-    borderTopColor: '#2A2B31',
-    backgroundColor: '#15161A',
-  },
-  sidebarScrollContent: {
-    paddingVertical: 12,
-  },
-  sidebarSectionHeader: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 6,
-  },
-  sidebarSectionLabel: {
-    color: '#807E78',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1.2,
-  },
-  sidebarTabBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 11,
-    paddingHorizontal: 16,
-    gap: 12,
-    borderLeftWidth: 3,
-    borderLeftColor: 'transparent',
-    ...Platform.select({
-      web: { cursor: 'pointer', transition: 'all 0.15s ease' },
-    }),
-  },
-  sidebarTabBtnActive: {
-    backgroundColor: 'rgba(197, 164, 109, 0.08)',
-    borderLeftColor: '#C5A46D',
-  },
-  sidebarTabIcon: {
-    fontSize: 16,
-  },
-  sidebarTabLabel: {
+  kpiSub: {
     color: '#A5A39D',
-    fontSize: 12.5,
-    fontWeight: '600',
-    flex: 1,
+    fontSize: 11.5,
   },
-  sidebarTabLabelActive: {
-    color: '#C5A46D',
-    fontWeight: '800',
-  },
-  sidebarBadge: {
-    backgroundColor: '#8C6F3E',
-    borderRadius: 10,
-    paddingHorizontal: 7,
-    paddingVertical: 1,
-  },
-  sidebarBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 10,
-    fontWeight: '800',
-  },
-
-  contentArea: {
-    flex: 1,
-    backgroundColor: '#101114',
-  },
-  contentAreaInner: {
-    padding: 20,
-  },
-  tabContentInner: {
-    gap: 16,
-  },
-
-  // Overview Hero Card
-  overviewHeroCard: {
-    backgroundColor: '#1C1D21',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(197, 164, 109, 0.25)',
-    borderLeftWidth: 4,
-    borderLeftColor: '#C5A46D',
-    padding: 20,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 16,
-  },
-  overviewHeroTitle: {
-    color: '#F2EFE8',
-    fontSize: 18,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  liveHealthBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(78, 159, 118, 0.1)',
-    borderWidth: 1,
-    borderColor: 'rgba(78, 159, 118, 0.3)',
-    borderRadius: 14,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    gap: 6,
-  },
-  liveHealthDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#4E9F76',
-  },
-  liveHealthText: {
-    color: '#4E9F76',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  overviewHeroSubtitle: {
-    color: '#A5A39D',
-    fontSize: 12.5,
-    marginTop: 4,
-  },
-  heroActionBtns: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    flexWrap: 'wrap',
-  },
-  heroPrimaryBtn: {
-    backgroundColor: '#C5A46D',
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  heroPrimaryBtnText: {
-    color: '#101114',
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  heroSecondaryBtn: {
-    backgroundColor: '#25262B',
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  heroSecondaryBtnText: {
-    color: '#F2EFE8',
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-
-  // Metrics Grid
-  metricsGrid: {
+  dualColumnGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 14,
   },
-  metricCard: {
-    flex: 1,
-    minWidth: 180,
+  panelCard: {
     backgroundColor: '#1C1D21',
-    borderRadius: 12,
     borderWidth: 1,
     borderColor: '#2A2B31',
-    borderLeftWidth: 4,
+    borderRadius: 12,
     padding: 16,
-    gap: 4,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  metricCardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  metricCardLabel: {
-    color: '#A5A39D',
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-  metricCardIcon: {
-    fontSize: 16,
-  },
-  metricCardValue: {
-    fontSize: 32,
-    fontWeight: '900',
-  },
-  metricCardSub: {
-    color: '#807E78',
-    fontSize: 11,
-  },
-
-  // Section Cards
-  sectionCard: {
-    backgroundColor: '#1C1D21',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    padding: 18,
-  },
-  sectionCardHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 14,
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  sectionCardTitle: {
-    color: '#F2EFE8',
-    fontSize: 13.5,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  sectionCardSub: {
-    color: '#807E78',
-    fontSize: 11.5,
-    marginTop: 2,
-  },
-
-  securityGrid: {
     gap: 10,
+    width: '100%',
   },
-  securityItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#1C1D21',
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    padding: 12,
-    gap: 12,
-  },
-  securityStatusIcon: {
-    fontSize: 20,
-  },
-  securityTitle: {
-    color: '#C5A46D',
-    fontSize: 12.5,
-    fontWeight: '700',
-  },
-  securityDesc: {
-    color: '#A5A39D',
-    fontSize: 11.5,
-    marginTop: 1,
-  },
-  verifiedBadge: {
-    backgroundColor: 'rgba(78, 159, 118, 0.15)',
-    borderWidth: 1,
-    borderColor: '#4E9F76',
-    borderRadius: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-  },
-  verifiedBadgeText: {
-    color: '#4E9F76',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.8,
-  },
-
-  // Audit Feed
-  liveActivityPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: 'rgba(78, 159, 118, 0.1)',
-    borderWidth: 1,
-    borderColor: 'rgba(78, 159, 118, 0.3)',
-    borderRadius: 14,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    gap: 6,
-  },
-  livePulseDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: '#4E9F76',
-  },
-  liveActivityText: {
-    color: '#4E9F76',
-    fontSize: 10.5,
-    fontWeight: '700',
-  },
-  emptyActivityBox: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 24,
-    gap: 4,
-  },
-  emptyActivityTitle: {
-    color: '#C5A46D',
-    fontSize: 13.5,
-    fontWeight: '700',
-  },
-  emptyActivitySub: {
-    color: '#807E78',
-    fontSize: 11.5,
-    textAlign: 'center',
-    maxWidth: 420,
-  },
-  auditList: {
-    gap: 8,
-  },
-  auditItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#1C1D21',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    gap: 10,
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.04)',
-  },
-  auditTimeText: {
-    color: '#807E78',
-    fontSize: 11,
-    fontWeight: '600',
-    minWidth: 70,
-  },
-  auditActionBadge: {
-    backgroundColor: 'rgba(197, 164, 109, 0.1)',
-    borderWidth: 1,
-    borderColor: 'rgba(197, 164, 109, 0.25)',
-    borderRadius: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  auditActionText: {
-    color: '#C5A46D',
-    fontSize: 9.5,
-    fontWeight: '800',
-  },
-  auditDescText: {
-    color: '#F2EFE8',
-    fontSize: 12,
+  panelHalf: {
     flex: 1,
+    minWidth: 320,
   },
-
-  // Section Headers
-  sectionHeaderBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: 12,
-  },
-  sectionHeaderTitle: {
-    color: '#F2EFE8',
-    fontSize: 16,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  sectionHeaderSubtitle: {
-    color: '#A5A39D',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  badgePendingCount: {
-    backgroundColor: 'rgba(245, 158, 11, 0.15)',
-    borderWidth: 1,
-    borderColor: '#D49A3D',
-    borderRadius: 12,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  badgePendingCountText: {
-    color: '#D49A3D',
-    fontSize: 10.5,
-    fontWeight: '800',
-  },
-  refreshBtn: {
-    backgroundColor: '#25262B',
+  analyticsCard: {
+    backgroundColor: '#1C1D21',
     borderWidth: 1,
     borderColor: '#2A2B31',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
+    borderRadius: 12,
+    padding: 16,
+    gap: 12,
+    width: '100%',
   },
-  refreshBtnText: {
-    color: '#F2EFE8',
-    fontSize: 12,
-    fontWeight: '700',
+  analyticsCardHalf: {
+    flex: 1,
+    minWidth: 320,
   },
-
-  // Controls Bar
-  controlsBar: {
+  analyticsCardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#1C1D21',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    padding: 10,
-    gap: 12,
-    flexWrap: 'wrap',
+    borderBottomWidth: 1,
+    borderBottomColor: '#2A2B31',
+    paddingBottom: 10,
   },
-  statusTabsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    flexWrap: 'wrap',
-  },
-  statusTabBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: '#1C1D21',
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  statusTabBtnActive: {
-    backgroundColor: 'rgba(197, 164, 109, 0.15)',
-    borderColor: '#C5A46D',
-  },
-  statusTabBtnText: {
-    color: '#A5A39D',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  statusTabBtnTextActive: {
-    color: '#C5A46D',
-  },
-  searchWrap: {
-    flex: 1,
-    minWidth: 260,
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#1C1D21',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    paddingHorizontal: 12,
-    gap: 8,
-  },
-  searchIcon: {
-    color: '#C5A46D',
+  analyticsCardTitle: {
+    color: '#F2EFE8',
     fontSize: 14,
     fontWeight: '800',
+  },
+  analyticsCardSub: {
+    color: '#A5A39D',
+    fontSize: 11.5,
+  },
+  barLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  barItemLabel: {
+    color: '#F2EFE8',
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
+  },
+  barItemValue: {
+    color: '#A5A39D',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  barTrack: {
+    height: 8,
+    backgroundColor: '#121317',
+    borderRadius: 5,
+    overflow: 'hidden',
+  },
+  barFill: {
+    height: '100%',
+    borderRadius: 5,
+  },
+  legendRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    flexWrap: 'wrap',
+  },
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  legendText: {
+    color: '#A5A39D',
+    fontSize: 11,
+  },
+  panelHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  panelTitle: {
+    color: '#F2EFE8',
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  panelActionLink: {
+    color: '#C5A46D',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  compactRowItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#25262C',
+    borderRadius: 9,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  compactRowTitle: {
+    color: '#F2EFE8',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  compactRowSub: {
+    color: '#A5A39D',
+    fontSize: 11.5,
+    marginTop: 2,
+  },
+  compactRowDate: {
+    color: '#C5A46D',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  compactRowTiny: {
+    color: '#73716B',
+    fontSize: 10,
+  },
+  countBadgeGold: {
+    backgroundColor: 'rgba(197, 164, 109, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.4)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 14,
+  },
+  countBadgeGoldText: {
+    color: '#C5A46D',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  countBadgeNeutral: {
+    color: '#A5A39D',
+    fontSize: 12,
+    fontWeight: '700',
+    backgroundColor: '#15161A',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+  },
+  viewModeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  viewModeChipActive: {
+    backgroundColor: '#C5A46D',
+    borderColor: '#C5A46D',
+  },
+  viewModeChipText: {
+    color: '#A5A39D',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  viewModeChipTextActive: {
+    color: '#101114',
+  },
+  ownerFocusBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    flexWrap: 'wrap',
+    backgroundColor: 'rgba(197, 164, 109, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.4)',
+    borderRadius: 10,
+    padding: 13,
+  },
+  ownerFocusTitle: {
+    color: '#F2EFE8',
+    fontSize: 13,
+    fontWeight: '800',
+  },
+  ownerFocusSub: {
+    color: '#C5A46D',
+    fontSize: 11.5,
+  },
+  clearFilterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#3A3B42',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 7,
+  },
+  clearFilterBtnText: {
+    color: '#F2EFE8',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  controlsCard: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    padding: 14,
+    gap: 10,
+  },
+  searchBarRow: {
+    flexDirection: 'row',
+    gap: 10,
+  },
+  searchInputBox: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
   },
   searchInput: {
     flex: 1,
-    height: 38,
     color: '#F2EFE8',
-    fontSize: 12.5,
+    fontSize: 13,
     outlineStyle: 'none',
   },
-
-  // Table Card
-  tableCard: {
-    backgroundColor: '#1C1D21',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    overflow: 'hidden',
+  filterGroupStack: {
+    gap: 8,
   },
-  tableWrapper: {
-    width: '100%',
-  },
-  tableHeaderRow: {
+  filterLine: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#15161A',
-    borderBottomWidth: 1,
-    borderBottomColor: '#2A2B31',
-    paddingVertical: 10,
-    paddingHorizontal: 16,
+    gap: 7,
+    flexWrap: 'wrap',
   },
-  thCell: {
+  filterGroupLabel: {
     color: '#807E78',
     fontSize: 10.5,
     fontWeight: '800',
-    letterSpacing: 1,
+    letterSpacing: 0.8,
+    marginRight: 2,
   },
-  tableRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(255, 255, 255, 0.04)',
+  filterChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
   },
-  tableRowAlt: {
-    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+  filterChipActive: {
+    backgroundColor: 'rgba(197, 164, 109, 0.18)',
+    borderColor: '#C5A46D',
   },
-  tdCell: {
-    justifyContent: 'center',
+  filterChipText: {
+    color: '#A5A39D',
+    fontSize: 11.5,
+    fontWeight: '600',
   },
-  hotelThumb: {
-    width: 44,
-    height: 44,
-    borderRadius: 8,
-  },
-  hotelThumbPlaceholder: {
-    backgroundColor: '#25262B',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  hotelNameText: {
-    color: '#F2EFE8',
-    fontSize: 13,
+  filterChipTextActive: {
+    color: '#C5A46D',
     fontWeight: '700',
   },
-  hotelSubText: {
-    color: '#807E78',
-    fontSize: 11,
+  ownerGroupCard: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.25)',
+    borderRadius: 12,
+    padding: 14,
+    gap: 12,
+  },
+  ownerGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#2A2B31',
+    paddingBottom: 10,
+  },
+  ownerGroupTitle: {
+    color: '#F2EFE8',
+    fontSize: 14.5,
+    fontWeight: '800',
+  },
+  ownerGroupMeta: {
+    color: '#A5A39D',
+    fontSize: 11.5,
     marginTop: 2,
   },
-  ownerBadge: {
-    backgroundColor: 'rgba(197, 164, 109, 0.08)',
+  hotelCard: {
+    backgroundColor: '#1C1D21',
     borderWidth: 1,
-    borderColor: 'rgba(197, 164, 109, 0.2)',
-    borderRadius: 4,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    padding: 14,
+    gap: 12,
+  },
+  hotelCardTopRow: {
+    flexDirection: 'row',
+    gap: 14,
+    flexWrap: 'wrap',
+  },
+  hotelThumb: {
+    width: 88,
+    height: 76,
+    borderRadius: 9,
+    backgroundColor: '#15161A',
+  },
+  thumbPlaceholder: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.25)',
+  },
+  hotelTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'wrap',
+  },
+  hotelTitle: {
+    color: '#F2EFE8',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  badge: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  badgeSuccess: {
+    backgroundColor: 'rgba(78, 159, 118, 0.14)',
+    borderColor: 'rgba(78, 159, 118, 0.4)',
+  },
+  badgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.6,
+  },
+  badgeTextSuccess: {
+    color: '#4E9F76',
+  },
+  badgeDanger: {
+    backgroundColor: 'rgba(217, 83, 79, 0.14)',
+    borderColor: 'rgba(217, 83, 79, 0.4)',
+  },
+  badgeTextDanger: {
+    color: '#D9534F',
+  },
+  badgeGold: {
+    backgroundColor: 'rgba(197, 164, 109, 0.16)',
+    borderColor: 'rgba(197, 164, 109, 0.4)',
+  },
+  badgeTextGold: {
+    color: '#C5A46D',
+  },
+  badgeNeutral: {
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 12,
+  },
+  badgeNeutralText: {
+    color: '#A5A39D',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  metaChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 6,
+  },
+  metaChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  metaChipText: {
+    color: '#A5A39D',
+    fontSize: 11.5,
+  },
+  hotelSubMetaRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginTop: 6,
+  },
+  metaMuted: {
+    color: '#807E78',
+    fontSize: 11.5,
+    lineHeight: 16,
+  },
+  hotelCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    borderTopColor: '#26272D',
+    paddingTop: 10,
+    gap: 10,
+    flexWrap: 'wrap',
+  },
+  ownerJumpLink: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  ownerJumpLinkText: {
+    color: '#A5A39D',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  inspectBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 7,
+    ...Platform.select({ web: { cursor: 'pointer' } }),
+  },
+  inspectBtnText: {
+    color: '#C5A46D',
+    fontSize: 11.5,
+    fontWeight: '700',
+  },
+  mapCanvasCard: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    padding: 16,
+    gap: 12,
+    width: '100%',
+  },
+  indiaMapViewport: {
+    height: 430,
+    backgroundColor: '#111216',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 10,
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  svgBackdrop: {
+    position: 'absolute',
+    inset: 0,
+  },
+  mapCoordTag: {
+    position: 'absolute',
+    color: '#73716B',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  mapEmptyOverlay: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  mapPinWrap: {
+    position: 'absolute',
+    transform: [{ translateX: -10 }, { translateY: -10 }],
+    alignItems: 'center',
+    zIndex: 10,
+  },
+  mapPinDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2,
+    borderColor: '#101114',
+  },
+  mapPinDotAvail: {
+    backgroundColor: '#4E9F76',
+  },
+  mapPinDotUnavail: {
+    backgroundColor: '#D9534F',
+  },
+  mapPinDotSelected: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#C5A46D',
+    borderColor: '#F2EFE8',
+  },
+  mapPinLabelPill: {
+    marginTop: 3,
+    backgroundColor: 'rgba(21, 22, 26, 0.92)',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
     paddingHorizontal: 6,
     paddingVertical: 2,
-    alignSelf: 'flex-start',
+    borderRadius: 6,
+    maxWidth: 130,
   },
-  ownerBadgeText: {
+  mapPinLabelPillSelected: {
+    borderColor: '#C5A46D',
+    backgroundColor: '#1C1D21',
+  },
+  mapPinLabelText: {
+    color: '#F2EFE8',
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  selectedMapHotelName: {
+    color: '#F2EFE8',
+    fontSize: 16,
+    fontWeight: '800',
+  },
+  logsContainer: {
+    gap: 8,
+  },
+  logRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 10,
+    padding: 13,
+  },
+  logDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+  },
+  logAction: {
+    color: '#F2EFE8',
+    fontSize: 12,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  logDesc: {
+    color: '#A5A39D',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  logTime: {
     color: '#C5A46D',
     fontSize: 11,
     fontWeight: '600',
   },
-  locationText: {
-    color: '#A5A39D',
-    fontSize: 12,
-  },
-  dateText: {
-    color: '#A5A39D',
-    fontSize: 11.5,
-  },
-  statusPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 12,
-    alignSelf: 'flex-start',
-  },
-  statusApproved: {
-    backgroundColor: '#2E5A44',
-  },
-  statusPending: {
-    backgroundColor: '#8C6F3E',
-  },
-  statusRejected: {
-    backgroundColor: '#8C2424',
-  },
-  statusPillText: {
-    fontSize: 9.5,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-
-  // Actions
-  actionBtnView: {
-    backgroundColor: '#25262B',
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  actionBtnViewText: {
-    color: '#F2EFE8',
-    fontSize: 11.5,
-    fontWeight: '700',
-  },
-  actionBtnAccept: {
-    backgroundColor: '#2E5A44',
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  actionBtnAcceptText: {
-    color: '#FFFFFF',
-    fontSize: 11.5,
-    fontWeight: '800',
-  },
-  actionBtnReject: {
-    backgroundColor: '#8C2424',
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  actionBtnRejectText: {
-    color: '#FFFFFF',
-    fontSize: 11.5,
-    fontWeight: '800',
-  },
-
-  // Admin Management Styles
-  createAdminBtn: {
-    backgroundColor: '#C5A46D',
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  createAdminBtnText: {
-    color: '#101114',
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  adminUsernameText: {
-    color: '#F2EFE8',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  adminEmailText: {
-    color: '#807E78',
-    fontSize: 11,
-    marginTop: 2,
-  },
-  currentAdminBadge: {
-    backgroundColor: 'rgba(78, 159, 118, 0.15)',
-    borderWidth: 1,
-    borderColor: '#4E9F76',
-    borderRadius: 4,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-  },
-  currentAdminBadgeText: {
-    color: '#4E9F76',
-    fontSize: 9,
-    fontWeight: '800',
-  },
-  adminRolePill: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 12,
-    alignSelf: 'flex-start',
-    borderWidth: 1,
-  },
-  adminRolePillSuper: {
-    backgroundColor: 'rgba(197, 164, 109, 0.15)',
-    borderColor: '#C5A46D',
-  },
-  adminRolePillOwner: {
-    backgroundColor: 'rgba(59, 130, 246, 0.15)',
-    borderColor: '#3B82F6',
-  },
-  adminRolePillText: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  deleteAdminBtn: {
-    backgroundColor: 'rgba(217, 83, 79, 0.12)',
-    borderWidth: 1,
-    borderColor: 'rgba(217, 83, 79, 0.3)',
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  deleteAdminBtnText: {
-    color: '#D9534F',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-
-  // Hotels Grid Tab
-  hotelsGrid: {
+  adminCard: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 16,
-  },
-  hotelGridCard: {
-    flex: 1,
-    minWidth: 280,
-    maxWidth: 380,
-    backgroundColor: '#1C1D21',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    overflow: 'hidden',
-  },
-  hotelGridCardThumb: {
-    width: '100%',
-    height: 140,
-    backgroundColor: '#25262B',
-  },
-  hotelGridCardBody: {
-    padding: 14,
-    gap: 4,
-  },
-  hotelGridCardTitle: {
-    color: '#F2EFE8',
-    fontSize: 14,
-    fontWeight: '800',
-    flex: 1,
-  },
-  hotelGridCardLocation: {
-    color: '#A5A39D',
-    fontSize: 12,
-  },
-  hotelGridCardPrice: {
-    color: '#C5A46D',
-    fontSize: 13,
-    fontWeight: '800',
-    marginTop: 2,
-  },
-  hotelGridCardOwner: {
-    color: '#807E78',
-    fontSize: 11,
-  },
-  hotelGridCardActions: {
-    flexDirection: 'row',
-    gap: 6,
-    marginTop: 10,
-    flexWrap: 'wrap',
-  },
-  gridBtnView: {
-    backgroundColor: '#25262B',
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  gridBtnViewText: {
-    color: '#F2EFE8',
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  gridBtnAccept: {
-    backgroundColor: '#2E5A44',
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  gridBtnAcceptText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  gridBtnReject: {
-    backgroundColor: '#8C2424',
-    borderRadius: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  gridBtnRejectText: {
-    color: '#FFFFFF',
-    fontSize: 11,
-    fontWeight: '800',
-  },
-
-  // State Box
-  stateBox: {
-    padding: 36,
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  stateText: {
-    color: '#A5A39D',
-    fontSize: 13,
-    marginTop: 8,
-  },
-  emptyTitle: {
-    color: '#C5A46D',
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  emptySubtitle: {
-    color: '#807E78',
-    fontSize: 12,
-    textAlign: 'center',
-    maxWidth: 400,
-  },
-  retryBtn: {
-    marginTop: 12,
-    backgroundColor: 'rgba(217, 83, 79, 0.15)',
+    gap: 12,
+    flexWrap: 'wrap',
+    backgroundColor: '#1C1D21',
     borderWidth: 1,
-    borderColor: '#D9534F',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 6,
+    borderColor: '#2A2B31',
+    borderRadius: 11,
+    padding: 14,
   },
-  retryBtnText: {
-    color: '#D9534F',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-
-  // Toast
-  toastContainer: {
-    position: 'absolute',
-    top: 20,
-    right: 20,
-    zIndex: 9999,
+  adminAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: '#15161A',
     borderWidth: 1,
-    borderColor: '#C5A46D',
-    borderRadius: 8,
-    paddingHorizontal: 16,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadingState: {
+    paddingVertical: 48,
+    alignItems: 'center',
+    gap: 10,
+  },
+  loadingText: {
+    color: '#A5A39D',
+    fontSize: 13,
+  },
+  emptyCard: {
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    borderRadius: 12,
+    padding: 36,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyTitle: {
+    color: '#F2EFE8',
+    fontSize: 15,
+    fontWeight: '800',
+  },
+  emptySub: {
+    color: '#A5A39D',
+    fontSize: 12.5,
+    textAlign: 'center',
+  },
+  emptyMiniBox: {
+    paddingVertical: 14,
+  },
+  emptyMiniText: {
+    color: '#807E78',
+    fontSize: 12,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(217, 83, 79, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(217, 83, 79, 0.4)',
+    padding: 12,
+    borderRadius: 9,
+  },
+  errorBannerText: {
+    color: '#F2EFE8',
+    fontSize: 12.5,
+  },
+  toastPill: {
+    position: 'absolute',
+    bottom: 20,
+    right: 20,
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 14,
     paddingVertical: 10,
-  },
-  toastError: {
-    borderColor: '#D9534F',
-    backgroundColor: '#1C1917',
-  },
-  toastSuccess: {
-    borderColor: '#4E9F76',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    zIndex: 100,
   },
   toastText: {
     color: '#F2EFE8',
     fontSize: 12.5,
     fontWeight: '600',
   },
-
-  // Modals
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.82)',
-    alignItems: 'center',
+    backgroundColor: 'rgba(0,0,0,0.75)',
     justifyContent: 'center',
+    alignItems: 'center',
     padding: 16,
   },
   modalCard: {
-    backgroundColor: '#1C1D21',
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(197, 164, 109, 0.3)',
-    overflow: 'hidden',
     width: '100%',
-    maxHeight: '90%',
+    maxWidth: 640,
+    backgroundColor: '#15161A',
+    borderWidth: 1,
+    borderColor: 'rgba(197, 164, 109, 0.35)',
+    borderRadius: 14,
+    overflow: 'hidden',
   },
   modalHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 16,
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 14,
     borderBottomWidth: 1,
     borderBottomColor: '#2A2B31',
   },
-  modalHeaderTitle: {
+  modalEyebrow: {
+    color: '#C5A46D',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+  },
+  modalTitle: {
     color: '#F2EFE8',
     fontSize: 16,
     fontWeight: '800',
-  },
-  modalHeaderSubtitle: {
-    color: '#A5A39D',
-    fontSize: 12,
     marginTop: 2,
   },
   modalCloseBtn: {
     padding: 6,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  modalCloseBtnText: {
-    color: '#A5A39D',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  modalBodyScroll: {
-    padding: 20,
-  },
-  detailsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 12,
-    marginBottom: 16,
-  },
-  detailItem: {
-    flex: 1,
-    minWidth: 140,
     backgroundColor: '#1C1D21',
-    borderRadius: 8,
+    borderRadius: 7,
+  },
+  modalHeroImg: {
+    width: '100%',
+    height: 180,
+    borderRadius: 10,
+    backgroundColor: '#1C1D21',
+  },
+  modalGalleryThumb: {
+    width: 82,
+    height: 58,
+    borderRadius: 7,
+    backgroundColor: '#1C1D21',
+  },
+  detailGrid: {
+    gap: 8,
+  },
+  detailRow: {
+    backgroundColor: '#1C1D21',
     borderWidth: 1,
     borderColor: '#2A2B31',
-    padding: 10,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
   },
   detailLabel: {
     color: '#807E78',
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 1,
-    marginBottom: 2,
+    fontSize: 10.5,
+    fontWeight: '700',
+    textTransform: 'uppercase',
   },
   detailValue: {
     color: '#F2EFE8',
     fontSize: 12.5,
     fontWeight: '600',
-  },
-  fullAddressCard: {
-    backgroundColor: '#1C1D21',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: '#2A2B31',
-    padding: 12,
-    marginBottom: 16,
-  },
-  addressText: {
-    color: '#F2EFE8',
-    fontSize: 12.5,
     marginTop: 2,
-  },
-  rejectionNoticeCard: {
-    backgroundColor: 'rgba(217, 83, 79, 0.12)',
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: 'rgba(217, 83, 79, 0.35)',
-    padding: 12,
-    marginBottom: 16,
-  },
-  rejectionNoticeTitle: {
-    color: '#D9534F',
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
-  rejectionNoticeText: {
-    color: '#FECACA',
-    fontSize: 12.5,
-    marginTop: 4,
-  },
-  modalGallerySection: {
-    marginTop: 8,
-  },
-  galleryHeading: {
-    color: '#C5A46D',
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.8,
-    marginBottom: 10,
-  },
-  galleryGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  galleryImageCard: {
-    width: 120,
-    height: 90,
-    borderRadius: 8,
-    overflow: 'hidden',
-    position: 'relative',
-    backgroundColor: '#25262B',
-  },
-  galleryImageThumb: {
-    width: '100%',
-    height: '100%',
-  },
-  gallerySlotBadge: {
-    position: 'absolute',
-    bottom: 4,
-    left: 4,
-    backgroundColor: 'rgba(0,0,0,0.7)',
-    borderRadius: 4,
-    paddingHorizontal: 4,
-    paddingVertical: 1,
-  },
-  gallerySlotBadgeText: {
-    color: '#FFFFFF',
-    fontSize: 9,
-    fontWeight: '700',
   },
   modalFooter: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
+    justifyContent: 'flex-end',
+    gap: 10,
+    paddingHorizontal: 18,
     paddingVertical: 14,
     borderTopWidth: 1,
     borderTopColor: '#2A2B31',
-    backgroundColor: '#1C1D21',
   },
   modalFooterDismissBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
+    backgroundColor: '#1C1D21',
+    borderWidth: 1,
+    borderColor: '#2A2B31',
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 8,
   },
   modalFooterDismissText: {
-    color: '#A5A39D',
-    fontSize: 12.5,
-    fontWeight: '600',
-  },
-  modalApproveBtn: {
-    backgroundColor: '#2E5A44',
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  modalApproveBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  modalRejectBtn: {
-    backgroundColor: '#8C2424',
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  modalRejectBtnText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-
-  // Reject Modal
-  rejectModalLabel: {
     color: '#F2EFE8',
-    fontSize: 12,
-    fontWeight: '800',
-    marginBottom: 8,
-  },
-  rejectReasonInput: {
-    backgroundColor: '#12151D',
-    borderWidth: 1,
-    borderColor: '#2A2E45',
-    borderRadius: 8,
-    padding: 12,
-    color: '#F2EFE8',
-    fontSize: 13,
-    minHeight: 90,
-    textAlignVertical: 'top',
-    outlineStyle: 'none',
-  },
-  rejectModalHint: {
-    color: '#807E78',
-    fontSize: 11.5,
-    marginTop: 8,
-  },
-  modalRejectConfirmBtn: {
-    backgroundColor: '#8C2424',
-    borderRadius: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
-  },
-  modalRejectConfirmText: {
-    color: '#FFFFFF',
     fontSize: 12.5,
-    fontWeight: '800',
+    fontWeight: '700',
   },
-
-  // Create Admin Modal Form
   formFieldLabel: {
-    color: '#C5A46D',
-    fontSize: 10.5,
-    fontWeight: '800',
-    letterSpacing: 1,
-    marginTop: 12,
-    marginBottom: 6,
+    color: '#A5A39D',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.7,
+    marginTop: 4,
   },
   formTextInput: {
     backgroundColor: '#1C1D21',
@@ -3847,7 +3934,6 @@ const styles = StyleSheet.create({
   roleSelectorRow: {
     flexDirection: 'row',
     gap: 10,
-    marginBottom: 6,
   },
   roleOptionCard: {
     flex: 1,
@@ -3857,26 +3943,19 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 10,
     alignItems: 'center',
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
   },
   roleOptionCardActive: {
     borderColor: '#C5A46D',
-    backgroundColor: 'rgba(197, 164, 109, 0.12)',
-  },
-  roleOptionIcon: {
-    fontSize: 18,
-    marginBottom: 2,
+    backgroundColor: 'rgba(197, 164, 109, 0.14)',
   },
   roleOptionTitle: {
     color: '#F2EFE8',
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '800',
   },
   roleOptionSub: {
     color: '#807E78',
-    fontSize: 9.5,
+    fontSize: 10,
     textAlign: 'center',
     marginTop: 2,
   },
@@ -3885,13 +3964,21 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     paddingHorizontal: 16,
     paddingVertical: 9,
-    ...Platform.select({
-      web: { cursor: 'pointer' },
-    }),
   },
   modalSaveAdminBtnText: {
     color: '#101114',
     fontSize: 12.5,
     fontWeight: '800',
+  },
+  destToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 8,
+    padding: 10,
+    backgroundColor: '#1C1D21',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#2A2B31',
   },
 });

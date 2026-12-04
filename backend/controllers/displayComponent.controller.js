@@ -4,6 +4,180 @@ const { sendSuccess, sendError } = require("../utils/responseHelper");
 
 const HotelProperty = require("../models/hotelProperty.model");
 
+function parseOptionalBool(val) {
+  if (val === undefined || val === null || val === "") return undefined;
+  if (typeof val === "boolean") return val;
+  const s = String(val).trim().toLowerCase();
+  if (s === "true" || s === "yes" || s === "1") return true;
+  if (s === "false" || s === "no" || s === "0") return false;
+  return undefined;
+}
+
+function parseOptionalNum(val) {
+  if (val === undefined || val === null || val === "") return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function buildValidatedPayload(rawBody, isUpdate = false) {
+  const clean = {};
+  const strFields = [
+    "hotelPropertyId",
+    "title",
+    "name",
+    "subTitle",
+    "subtitle",
+    "shortDescription",
+    "description",
+    "category",
+    "tag",
+    "address",
+    "location",
+    "area",
+    "distance",
+    "hotelDistance",
+    "contactNumber",
+    "phone",
+    "timings",
+    "timing",
+    "hours",
+    "openingTime",
+    "closingTime",
+    "price",
+    "priceRange",
+    "link",
+    "websiteUrl",
+    "imageLink",
+    "availability",
+    "data1",
+    "data2",
+    "data3",
+    "data4",
+    "data5",
+    "passPrice",
+    "minOrder",
+    "deliveryFee",
+    "takeawayTime",
+    "deliveryTime",
+    "deliveryRadius",
+  ];
+
+  strFields.forEach((f) => {
+    if (Object.prototype.hasOwnProperty.call(rawBody, f) && rawBody[f] !== undefined) {
+      clean[f] = rawBody[f] === null ? "" : String(rawBody[f]).trim();
+    }
+  });
+
+  if (clean.subtitle !== undefined && clean.subTitle === undefined) clean.subTitle = clean.subtitle;
+  if (clean.subTitle !== undefined && clean.subtitle === undefined) clean.subtitle = clean.subTitle;
+  if (clean.openingTime && clean.closingTime && !clean.timings) {
+    clean.timings = `${clean.openingTime} - ${clean.closingTime}`;
+  }
+  if (clean.timings && !clean.hours) clean.hours = clean.timings;
+
+  // Validate coordinates
+  const latNum = parseOptionalNum(rawBody.latitude ?? rawBody.lat);
+  const lngNum = parseOptionalNum(rawBody.longitude ?? rawBody.lng);
+  if (latNum !== undefined) {
+    if (Number.isNaN(latNum) || latNum < -90 || latNum > 90) {
+      throw new Error("Latitude must be a valid number between -90 and 90");
+    }
+    clean.latitude = latNum;
+  } else if (rawBody.latitude === null) {
+    clean.latitude = null;
+  }
+  if (lngNum !== undefined) {
+    if (Number.isNaN(lngNum) || lngNum < -180 || lngNum > 180) {
+      throw new Error("Longitude must be a valid number between -180 and 180");
+    }
+    clean.longitude = lngNum;
+  } else if (rawBody.longitude === null) {
+    clean.longitude = null;
+  }
+
+  // Validate optional rating (no fabricated defaults)
+  if (Object.prototype.hasOwnProperty.call(rawBody, "rating")) {
+    const r = parseOptionalNum(rawBody.rating);
+    if (r !== undefined) {
+      if (Number.isNaN(r) || r < 0 || r > 5) {
+        throw new Error("Rating must be a valid number between 0 and 5");
+      }
+      clean.rating = r;
+    } else if (rawBody.rating === null || rawBody.rating === "") {
+      clean.rating = null;
+    }
+  }
+
+  const activeBool = parseOptionalBool(rawBody.isActive);
+  if (activeBool !== undefined) clean.isActive = activeBool;
+
+  // Category-specific field compatibility whitelist
+  const cat = String(rawBody.category || "").toLowerCase().trim();
+  const assignStr = (keys) => {
+    keys.forEach((k) => {
+      if (Object.prototype.hasOwnProperty.call(rawBody, k) && rawBody[k] !== undefined) {
+        clean[k] = rawBody[k] === null ? "" : String(rawBody[k]).trim();
+      }
+    });
+  };
+  const assignBool = (keys) => {
+    keys.forEach((k) => {
+      if (Object.prototype.hasOwnProperty.call(rawBody, k)) {
+        const b = parseOptionalBool(rawBody[k]);
+        if (b !== undefined) clean[k] = b;
+        else if (rawBody[k] === null || rawBody[k] === "") clean[k] = null;
+      }
+    });
+  };
+
+  if (!cat || cat.includes("hosp")) {
+    assignStr(["specializations"]);
+    assignBool(["emergencyFacility", "ambulanceAvailable"]);
+  }
+  if (!cat || cat.includes("pharm")) {
+    assignStr(["services", "offers", "offer"]);
+    assignBool(["isOpen24x7"]);
+  }
+  if (!cat || cat.includes("cafe") || cat.includes("bistro")) {
+    assignStr(["specialty", "famousItems", "cuisine", "offers", "offer"]);
+  }
+  if (!cat || cat.includes("restaur") || cat.includes("dine")) {
+    assignStr(["cuisine", "famousDishes", "specialty", "offers", "offer"]);
+    assignBool(["takeaway", "homeDelivery"]);
+  }
+  if (!cat || cat.includes("gym") || cat.includes("wellness")) {
+    assignStr(["facilities", "equipment", "offers", "offer"]);
+    assignBool(["trainerAvailable"]);
+  }
+  if (!cat || cat.includes("pool") || cat.includes("swim")) {
+    assignStr(["facilities", "entryFee"]);
+    assignBool(["childrenAllowed"]);
+  }
+  if (!cat || cat.includes("spa") || cat.includes("parlour") || cat.includes("salon")) {
+    assignStr(["services", "offers", "offer"]);
+  }
+  if (!cat || cat.includes("takeaway")) {
+    assignStr(["cuisine", "offers", "offer"]);
+  }
+  if (!cat || cat.includes("delivery")) {
+    assignStr(["services", "deliveryTimings", "deliveryAvailability", "deliveryCharges"]);
+  }
+  if (!cat || cat.includes("shop")) {
+    assignStr(["shoppingCategory"]);
+  }
+  if (!cat || cat.includes("trans")) {
+    assignStr(["transitType"]);
+  }
+  if (!cat || cat.includes("atm")) {
+    assignStr(["bank", "network"]);
+  }
+
+  if (!isUpdate && !clean.componentTypeId && rawBody.componentTypeId) {
+    clean.componentTypeId = Number(rawBody.componentTypeId);
+  }
+  return clean;
+}
+
 // GET /display-components?hotelPropertyId=xxx&category=xxx&componentTypeId=xxx
 const getAll = async (req, res) => {
   try {
@@ -74,14 +248,16 @@ const getAll = async (req, res) => {
         return sendSuccess(res, []);
       }
       filter.hotelPropertyId = { $in: [String(targetHotel.hotelPropertyId), String(targetHotel._id)] };
+      filter.isActive = { $ne: false };
       const items = await DisplayComponent.find(filter).sort({ createdAt: -1 });
       return sendSuccess(res, items);
     }
 
-    // Unauthenticated request without hotelPropertyId: only show components of approved hotels
+    // Unauthenticated request without hotelPropertyId: only show active components of approved hotels
     const approvedHotels = await HotelProperty.find({ status: "approved" }).select('hotelPropertyId _id');
     const approvedIds = approvedHotels.flatMap((h) => [String(h.hotelPropertyId), String(h._id)]).filter(Boolean);
     filter.hotelPropertyId = { $in: approvedIds };
+    filter.isActive = { $ne: false };
 
     const items = await DisplayComponent.find(filter).sort({ createdAt: -1 });
     sendSuccess(res, items);
@@ -162,17 +338,15 @@ const create = async (req, res) => {
 
     if (!body.componentTypeId) {
       const cat = String(body.category || '').toLowerCase();
-      if (cat.includes('dining') || cat.includes('restaurant')) body.componentTypeId = 1;
+      if (cat.includes('dining') || cat.includes('restaurant') || cat.includes('cafe')) body.componentTypeId = 1;
       else if (cat.includes('gym') || cat.includes('pool') || cat.includes('wellness')) body.componentTypeId = 2;
       else if (cat.includes('takeaway')) body.componentTypeId = 3;
       else if (cat.includes('delivery')) body.componentTypeId = 4;
       else body.componentTypeId = 5;
     }
-    if (!body.subTitle && body.subtitle) {
-      body.subTitle = body.subtitle;
-    }
 
-    const item = await DisplayComponent.create(body);
+    const validatedPayload = buildValidatedPayload(body, false);
+    const item = await DisplayComponent.create(validatedPayload);
     sendSuccess(res, item, 201);
   } catch (err) {
     sendError(res, err.message, 400);
@@ -220,7 +394,11 @@ const update = async (req, res) => {
       }
     }
 
-    const item = await DisplayComponent.findByIdAndUpdate(existing._id, req.body, {
+    const validatedUpdate = buildValidatedPayload(
+      { ...req.body, category: req.body.category || existing.category },
+      true
+    );
+    const item = await DisplayComponent.findByIdAndUpdate(existing._id, validatedUpdate, {
       new: true,
       runValidators: true,
     });
